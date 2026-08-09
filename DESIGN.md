@@ -127,10 +127,19 @@ encrypt → MAC. **RX** — verify MAC → decrypt → reassemble → decompress
   Nordic-UART GATT peripheral. Commands from the phone arrive on the BLE host task
   and are queued to a single-slot mailbox drained on the main loop (radio access
   stays single-threaded); events are notified as newline-delimited JSON. The command
-  surface mirrors much of the firmware: `tx`, `get nodes|mesh|status|roster`, `cfg`
-  (identity/region/brightness/volume/PSK/WiFi), `pres`, `beacon`, `ping`, `alert`,
-  `distress`, `countdown`, `gw`, `meshtx`, `ntp`. The `android/` companion app
-  (Kotlin/Compose) groups these into a bottom-nav (Messages/Fleet/Mesh/Ops) + Config.
+  surface mirrors much of the firmware: `tx`, `get nodes|mesh|status|roster|ir|
+  meshcfg|meshopts`, `cfg` (identity/region/brightness/volume/PSK/WiFi), `pres`,
+  `beacon`, `ping`, `alert`, `distress`, `countdown`, `gw`, `meshtx`, `meshcfg`,
+  `nodeinfo`, `ir*`, `ntp`. The `android/` companion app (Kotlin/Compose) groups
+  these into a bottom-nav (Link/Messages/Fleet/Mesh/Ops/Remote) + Config, with the
+  **Mesh** tab split into Nodes / Chat / Network — the last being a full mirror of
+  the on-device MeshCfg screen. Two details keep the two sides from drifting: the
+  region/preset/role labels are served by the device (`meshopts`) rather than
+  duplicated in Kotlin, and every `meshcfg` write echoes the whole config back, so
+  the phone renders what the device *accepted* rather than what was typed (a
+  rejected PSK arrives as `merr` and leaves the key untouched). Meshtastic text
+  heard on the air is mirrored to the phone as `mtxt`, but only while MeshScan or
+  MeshChat owns the radio.
   BLE + WiFi share the 2.4 GHz radio, so they're not run simultaneously.
 - **Meshtastic interop** — observing *and* joining the foreign Meshtastic world on
   the shared 868 band. **`MeshtasticCfg` (`proto/meshtastic.h`, edited by the

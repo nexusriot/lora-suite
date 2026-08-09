@@ -18,5 +18,10 @@ bool connected();
 void loop();                                                  // drain commands + periodic status
 void onRadioText(uint16_t from, const char* text, int16_t rssi);  // hook from onRadioFrame
 
+// Meshtastic text heard over the air, mirrored to the phone. Only fires while a
+// Meshtastic app owns the radio (MeshScan / MeshChat) — with one radio there is no
+// way to listen to their channel and ours at the same time.
+void onMeshText(uint32_t from, const char* text, int16_t rssi);
+
 } // namespace ble
 } // namespace ls

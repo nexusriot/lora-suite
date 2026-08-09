@@ -69,7 +69,7 @@ can never interleave with a radio transaction. See `src/hal/`.
 | GW | Gateway | Uplink heard frames over USB serial as JSON (feeds `tools/lorakit` dissect / a map of your fleet) |
 | PRB | Probe | Hardware self-test — I2C scan + radio/GPS/SD/keyboard/board status on one screen |
 | WIFI | WiFi | Scan 2.4 GHz WiFi APs (SSID / RSSI / channel / secured) — uses the otherwise-unused WiFi radio |
-| BT | Bluetooth | Enable the BLE companion bridge for the [Cardputer Companion](android/) Android app — messages, fleet/nodes, Meshtastic, ops actions (beacon/alert/distress/countdown/gateway) and config |
+| BT | Bluetooth | Enable the BLE companion bridge for the [Cardputer Companion](android/) Android app — messages, fleet/nodes, full Meshtastic control (nodes/chat/network config), ops actions (beacon/alert/distress/countdown/gateway) and config |
 | LOG | Ledger | Per-type airtime audit against the 1% duty budget + a daily SD summary |
 | RULE | Reflex | On-device IFTTT: event→action rules (RX-type / alert / low-battery / periodic) |
 | PWR | Reactor | Battery-aware power state machine (CPU/LCD degrade with hysteresis) + Survival low-power beacon |

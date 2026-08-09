@@ -139,6 +139,7 @@ static void pushNodes() {
 }
 
 static void pushMesh() {
+  uint32_t now = millis();
   for (size_t i = 0; i < ctx.mesh.size(); i++) {
     const MeshNode& m = ctx.mesh.at(i);
     JsonDocument d;
@@ -146,9 +147,122 @@ static void pushMesh() {
     d["e"] = "mn";
     d["id"] = id;
     d["name"] = m.longName[0] ? m.longName : m.shortName;
+    d["short"] = m.shortName;
     if (m.hasPos) { d["lat"] = m.lat; d["lon"] = m.lon; }
     d["batt"] = m.battPct;
+    d["volt"] = m.voltCv;
+    d["role"] = meshRoleLabel(m.role);
+    d["hw"] = m.hw;
+    d["rssi"] = m.rssi;
+    d["src"] = m.source == SRC_SCAN ? "scan" : "import";
+    d["age"] = (now - m.lastHeard) / 1000;
     pushDoc(d);
+  }
+}
+
+void onMeshText(uint32_t from, const char* text, int16_t rssi) {
+  if (!s_connected) return;
+  JsonDocument d;
+  char id[9]; std::snprintf(id, sizeof(id), "%08lx", (unsigned long)from);
+  d["e"] = "mtxt";
+  d["from"] = id;
+  d["rssi"] = rssi;
+  d["t"] = text;
+  pushDoc(d);
+}
+
+// The Meshtastic network we are configured for, plus everything it derives to, so
+// the phone can show the same sanity check the MeshCfg screen does.
+static void pushMeshCfg() {
+  const MeshtasticCfg& c = ctx.meshCfg;
+  RadioCfg rc = meshtasticRadioCfg(c, c.preset);
+  char psk[48], id[12], lname[20], sname[5];
+  meshtasticFormatPsk(c.key, c.keyLen, psk, sizeof(psk));
+  std::snprintf(id, sizeof(id), "!%08lx", (unsigned long)meshtasticNodeId(c, ctx.myAddr));
+  meshtasticNames(lname, sizeof(lname), sname, sizeof(sname));
+
+  JsonDocument d;
+  d["e"] = "mcfg";
+  d["region"] = c.region;
+  d["preset"] = c.preset;
+  d["chan"] = c.chanName;
+  d["psk"] = psk;
+  d["long"] = c.longName;
+  d["short"] = c.shortName;
+  d["role"] = c.role;
+  d["annc"] = c.announceMin;
+  // derived — what these settings actually put on the air
+  d["freq"] = rc.freqHz;
+  d["sf"] = rc.sf;
+  d["bw"] = rc.bwHz;
+  d["cr"] = rc.cr;
+  d["pwr"] = rc.power;
+  d["hash"] = meshtasticChannelHash(c, c.preset);
+  d["slot"] = meshtasticChannelNum(c, c.preset);
+  d["slots"] = meshtasticChannelCount(c, c.preset);
+  d["id"] = id;
+  d["effname"] = meshtasticChannelName(c, c.preset);
+  d["efflong"] = lname;
+  d["effshort"] = sname;
+  pushDoc(d);
+}
+
+// The enum tables, sent once so the phone labels regions/presets/roles from the
+// firmware's own tables instead of a copy that can drift out of sync.
+static void pushMeshOpts() {
+  JsonDocument d;
+  d["e"] = "mopt";
+  JsonArray rg = d["regions"].to<JsonArray>();
+  for (uint8_t i = 0; i < MESH_REGION_COUNT; i++) rg.add(meshtasticRegionName(i));
+  JsonArray ps = d["presets"].to<JsonArray>();
+  for (uint8_t i = 0; i < MESH_PRESET_COUNT; i++) ps.add(meshtasticPresetName(i));
+  JsonArray rl = d["roles"].to<JsonArray>();
+  for (uint8_t i = 0; i < MESH_ROLE_COUNT; i++) rl.add(meshtasticRoleName(meshtasticRoleAt(i)));
+  JsonArray rv = d["rolevals"].to<JsonArray>();
+  for (uint8_t i = 0; i < MESH_ROLE_COUNT; i++) rv.add(meshtasticRoleAt(i));
+  pushDoc(d);
+}
+
+// Edit the Meshtastic config from the phone. Every field is optional; a rejected
+// PSK leaves the key untouched and is reported rather than silently ignored, since
+// a wrong key looks exactly like being out of range.
+static void applyMeshCfg(JsonDocument& d) {
+  MeshtasticCfg& c = ctx.meshCfg;
+  const char* err = nullptr;
+
+  if (d["region"].is<int>()) {
+    int v = d["region"].as<int>();
+    if (v >= 0 && v < MESH_REGION_COUNT) c.region = (uint8_t)v;
+  }
+  if (d["preset"].is<int>()) {
+    int v = d["preset"].as<int>();
+    if (v >= 0 && v < MESH_PRESET_COUNT) c.preset = (uint8_t)v;
+  }
+  if (d["chan"].is<const char*>())
+    std::snprintf(c.chanName, sizeof(c.chanName), "%s", d["chan"].as<const char*>());
+  if (d["long"].is<const char*>())
+    std::snprintf(c.longName, sizeof(c.longName), "%s", d["long"].as<const char*>());
+  if (d["short"].is<const char*>())
+    std::snprintf(c.shortName, sizeof(c.shortName), "%s", d["short"].as<const char*>());
+  if (d["role"].is<int>()) c.role = (uint8_t)d["role"].as<int>();
+  if (d["annc"].is<int>()) c.announceMin = (uint16_t)d["annc"].as<int>();
+
+  if (d["psk"].is<const char*>()) {
+    uint8_t key[32], len;
+    if (meshtasticParsePsk(d["psk"].as<const char*>(), key, len)) {
+      std::memcpy(c.key, key, sizeof(key));
+      c.keyLen = len;
+    } else {
+      err = "bad PSK";
+    }
+  }
+
+  if (ctx.store) ctx.store->saveMeshCfg(c);
+  pushMeshCfg();
+  if (err) {
+    JsonDocument a;
+    a["e"] = "merr"; a["msg"] = err;
+    pushDoc(a);
   }
 }
 
@@ -219,6 +333,8 @@ static void handleCmd(const char* json) {
     else if (!std::strcmp(w, "mesh")) pushMesh();
     else if (!std::strcmp(w, "roster")) pushRoster();
     else if (!std::strcmp(w, "ir")) pushIrCodes();
+    else if (!std::strcmp(w, "meshcfg")) pushMeshCfg();
+    else if (!std::strcmp(w, "meshopts")) pushMeshOpts();
   } else if (!std::strcmp(c, "cfg")) {
     applyCfg(d);
   } else if (!std::strcmp(c, "ntp")) {
@@ -286,6 +402,13 @@ static void handleCmd(const char* json) {
     bool ok = (d["pos"] | 0) ? meshtasticSendPosition() : meshtasticSendText(d["t"] | "");
     JsonDocument a;
     a["e"] = "meshtx"; a["ok"] = ok ? 1 : 0;
+    pushDoc(a);
+  } else if (!std::strcmp(c, "meshcfg")) {
+    applyMeshCfg(d);
+  } else if (!std::strcmp(c, "nodeinfo")) {
+    bool ok = meshtasticSendNodeInfo();
+    JsonDocument a;
+    a["e"] = "nodeinfo"; a["ok"] = ok ? 1 : 0;
     pushDoc(a);
   }
 }

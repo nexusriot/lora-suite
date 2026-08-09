@@ -236,33 +236,245 @@ private fun FleetScreen(ble: BleManager) {
     }
 }
 
+private enum class MeshTab { Nodes, Chat, Network }
+
 @Composable
 private fun MeshScreen(ble: BleManager) {
-    var text by remember { mutableStateOf("") }
+    var tab by remember { mutableStateOf(MeshTab.Nodes) }
+    Column(Modifier.fillMaxSize()) {
+        TabRow(selectedTabIndex = tab.ordinal) {
+            MeshTab.entries.forEach { t ->
+                Tab(selected = tab == t, onClick = { tab = t }, text = { Text(t.name) })
+            }
+        }
+        when (tab) {
+            MeshTab.Nodes -> MeshNodesTab(ble)
+            MeshTab.Chat -> MeshChatTab(ble)
+            MeshTab.Network -> MeshNetworkTab(ble)
+        }
+    }
+}
+
+@Composable
+private fun MeshNodesTab(ble: BleManager) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Button(onClick = { ble.requestMesh() }, enabled = connected(ble)) { Text("Refresh Meshtastic") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { ble.requestMesh() }, enabled = connected(ble)) { Text("Refresh") }
+            Spacer(Modifier.width(12.dp))
+            Text("${ble.mesh.size} nodes", style = MaterialTheme.typography.bodyMedium)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("Heard over the air, or imported from meshmap.net. Read-only — these are " +
+            "not peers you can address.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
-        Text("Foreign Meshtastic nodes (${ble.mesh.size})", style = MaterialTheme.typography.titleSmall)
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(ble.mesh) { m ->
+                Column(Modifier.padding(vertical = 5.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(m.name.ifBlank { "!${m.id}" }, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.width(6.dp))
+                        if (m.role.isNotBlank() && m.role != "?") {
+                            AssistChip(onClick = {}, label = { Text(m.role, style = MaterialTheme.typography.labelSmall) })
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (m.scanned) "heard" else "imported",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (m.scanned) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text("!${m.id}" + (if (m.hw.isNotBlank()) "   ${m.hw}" else ""),
+                        style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        buildList {
+                            add(if (m.hasPos) "%.5f, %.5f".format(m.lat, m.lon) else "no position")
+                            if (m.batt > 0) add(if (m.batt > 100) "ext power" else "${m.batt}%")
+                            if (m.voltCv > 0) add("%.2f V".format(m.volts))
+                            if (m.scanned && m.rssi != 0) add("${m.rssi} dBm")
+                            if (m.age > 0) add("${fmtAge(m.age)} ago")
+                        }.joinToString("   "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeshChatTab(ble: BleManager) {
+    var text by remember { mutableStateOf("") }
+    val on = connected(ble)
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Meshtastic chat — ${ble.meshCfg.effName.ifBlank { "channel" }}",
+            style = MaterialTheme.typography.titleSmall)
+        Text("Incoming text only arrives while MeshScan or MeshChat is open on the " +
+            "device: one radio can't watch their channel and yours at once.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            items(ble.meshMessages) { m ->
                 Column(Modifier.padding(vertical = 3.dp)) {
-                    Text("!${m.id}  ${m.name}", style = MaterialTheme.typography.bodyMedium)
-                    Text((if (m.hasPos) "%.5f, %.5f".format(m.lat, m.lon) else "no position") +
-                        (if (m.batt > 0) "   ${m.batt}%" else ""), style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        (if (m.mine) "me" else "!${m.from}") + "   ${m.text}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (m.mine) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!m.mine && m.rssi != 0) {
+                        Text("${m.rssi} dBm", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Text("Send into the Meshtastic public channel", style = MaterialTheme.typography.titleSmall)
         OutlinedTextField(text, { text = it }, label = { Text("message") }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { ble.meshSendText(text); text = "" }, enabled = connected(ble)) { Text("Send text") }
+            Button(onClick = { ble.meshSendText(text); text = "" }, enabled = on) { Text("Send") }
             Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = { ble.meshSendPosition() }, enabled = connected(ble)) { Text("Send GPS position") }
+            OutlinedButton(onClick = { ble.meshSendPosition() }, enabled = on) { Text("Send GPS") }
             Spacer(Modifier.width(8.dp))
             ble.meshTxResult?.let { Text(if (it) "sent ✓" else "failed ✗") }
         }
     }
+}
+
+// The phone-side mirror of the device's MeshCfg screen. Every change is pushed to
+// the device, which persists it and echoes the whole config back — so the fields
+// below always show what the device accepted, not what was typed.
+@Composable
+private fun MeshNetworkTab(ble: BleManager) {
+    val cfg = ble.meshCfg
+    val opts = ble.meshOpts
+    val on = connected(ble)
+
+    var chan by remember(cfg.chan) { mutableStateOf(cfg.chan) }
+    var psk by remember(cfg.psk) { mutableStateOf(cfg.psk) }
+    var longName by remember(cfg.longName) { mutableStateOf(cfg.longName) }
+    var shortName by remember(cfg.shortName) { mutableStateOf(cfg.shortName) }
+
+    Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { ble.requestMeshOpts(); ble.requestMeshCfg() }, enabled = on) { Text("Reload") }
+            Spacer(Modifier.width(12.dp))
+            Text(cfg.id, style = MaterialTheme.typography.bodyMedium)
+        }
+
+        if (ble.meshErr.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(ble.meshErr, color = MaterialTheme.colorScheme.error)
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("On air", style = MaterialTheme.typography.titleSmall)
+        Text("%.4f MHz   SF%d %dk 4/%d   %d dBm".format(
+            cfg.freqMhz, cfg.sf, cfg.bw / 1000, cfg.cr, cfg.pwr),
+            style = MaterialTheme.typography.bodyMedium)
+        Text("channel \"${cfg.effName}\"   slot ${cfg.slot}/${cfg.slots}   hash %02X".format(cfg.hash),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        Spacer(Modifier.height(14.dp))
+        ChoiceRow("Region", opts.regions, cfg.region, on) { ble.setMeshCfg(region = it) }
+        Spacer(Modifier.height(10.dp))
+        ChoiceRow("Preset", opts.presets, cfg.preset, on) { ble.setMeshCfg(preset = it) }
+        Text("Presets differ in bandwidth as well as spreading factor — a node on " +
+            "another preset is inaudible, not just slower.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        Spacer(Modifier.height(14.dp))
+        Text("Channel", style = MaterialTheme.typography.titleSmall)
+        OutlinedTextField(chan, { chan = it.take(12) }, label = { Text("name (blank = preset default)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(psk, { psk = it }, label = { Text("PSK (base64)") },
+            singleLine = true, modifier = Modifier.fillMaxWidth())
+        Text("AQ== is the public default · AA== disables encryption · a 24-char key " +
+            "is AES-128, 44-char is AES-256.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        Button(onClick = { ble.setMeshCfg(chan = chan, psk = psk) }, enabled = on) { Text("Apply channel") }
+
+        Spacer(Modifier.height(14.dp))
+        Text("Identity", style = MaterialTheme.typography.titleSmall)
+        Text("Without a NodeInfo announce you appear as a bare ${cfg.id} everywhere.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(longName, { longName = it.take(19) }, label = { Text("long name") },
+            singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(shortName, { shortName = it.take(4) }, label = { Text("short name (max 4)") },
+            singleLine = true, modifier = Modifier.width(180.dp))
+        Text("announcing as ${cfg.effShort} (${cfg.effLong})",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { ble.setMeshCfg(longName = longName, shortName = shortName) }, enabled = on) {
+                Text("Apply names")
+            }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = { ble.meshAnnounce() }, enabled = on) { Text("Announce now") }
+            Spacer(Modifier.width(8.dp))
+            ble.nodeInfoResult?.let { Text(if (it) "sent ✓" else "failed ✗") }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        val roleIdx = opts.roleVals.indexOf(cfg.role).coerceAtLeast(0)
+        ChoiceRow("Role", opts.roles, roleIdx, on) { i ->
+            opts.roleVals.getOrNull(i)?.let { ble.setMeshCfg(role = it) }
+        }
+        Text("MUTE is honest for this device — it does not rebroadcast Meshtastic traffic.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        Spacer(Modifier.height(14.dp))
+        val anncOpts = listOf(0, 15, 30, 60)
+        ChoiceRow("Auto-announce", anncOpts.map { if (it == 0) "off" else "${it}m" },
+            anncOpts.indexOf(cfg.annc).coerceAtLeast(0), on) { ble.setMeshCfg(annc = anncOpts[it]) }
+        Text("Each announce retunes the radio, so the device is briefly deaf to your " +
+            "own mesh. Off by default.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+// A labelled row of single-choice chips. Labels come from the device's own tables.
+@Composable
+private fun ChoiceRow(label: String, items: List<String>, selected: Int, enabled: Boolean,
+                      onPick: (Int) -> Unit) {
+    Text(label, style = MaterialTheme.typography.titleSmall)
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        if (items.isEmpty()) {
+            Text("—", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items.forEachIndexed { i, name ->
+            FilterChip(
+                selected = i == selected,
+                onClick = { if (enabled) onPick(i) },
+                enabled = enabled,
+                label = { Text(name) }
+            )
+            Spacer(Modifier.width(6.dp))
+        }
+    }
+}
+
+private fun fmtAge(s: Long) = when {
+    s < 60 -> "${s}s"
+    s < 3600 -> "${s / 60}m"
+    else -> "${s / 3600}h"
 }
 
 @Composable

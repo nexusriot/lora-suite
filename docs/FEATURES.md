@@ -161,7 +161,10 @@ a bottom-navigation bar plus a Config screen, each mapping to firmware features:
 - **Link** — scan / connect / disconnect.
 - **Messages** — send/receive LoRa text (broadcast or addressed), canned quick-messages, and the contact roster (tap a contact to address it).
 - **Fleet** — live status (GPS / battery / duty / power / channel), the node table with per-node **ping**, and your own **presence** selector.
-- **Mesh** — the scanned Meshtastic node feed, plus send text / your GPS position **into** the Meshtastic public channel.
+- **Mesh** — the full Meshtastic surface, in three tabs:
+  - **Nodes** — every foreign node heard or imported, with role, hardware, battery/voltage, position, signal, age, and whether it was heard over the air or imported from meshmap.net.
+  - **Chat** — the Meshtastic conversation: send text or your GPS position, and see incoming text. Incoming only arrives while MeshScan or MeshChat is open on the device, since one radio cannot watch both networks.
+  - **Network** — the phone-side mirror of the device's **MeshCfg** screen: region, modem preset, channel name + PSK, the long/short name and role you announce, and the auto-announce period. Shows the resulting frequency, SF/BW/CR, channel slot, hash and your `!id`, plus an **Announce now** button. Region/preset/role labels come from the firmware's own tables, so the app does not need updating when the device gains a preset.
 - **Ops** — one-tap actions: GPS **beacon**, **ping**, **alert** (pager), mesh **countdown**, **gateway** toggle, and a confirm-gated **distress / mayday**.
 - **Config** — identity (callsign/address), region, brightness, volume, channel **PSK**, WiFi credentials, and an **NTP** time-sync.
 

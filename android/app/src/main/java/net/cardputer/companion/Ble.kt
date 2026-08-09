@@ -27,7 +27,40 @@ enum class ConnState { Idle, Scanning, Connecting, Connected }
 data class ScanItem(val name: String, val address: String)
 data class Msg(val from: String, val text: String, val rssi: Int, val mine: Boolean)
 data class NodeInfo(val addr: String, val name: String, val batt: Int, val rssi: Int, val age: Long)
-data class MeshInfo(val id: String, val name: String, val lat: Double, val lon: Double, val batt: Int, val hasPos: Boolean)
+data class MeshInfo(
+    val id: String, val name: String, val short: String = "",
+    val lat: Double = 0.0, val lon: Double = 0.0, val hasPos: Boolean = false,
+    val batt: Int = 0, val voltCv: Int = 0, val role: String = "", val hw: String = "",
+    val rssi: Int = 0, val src: String = "", val age: Long = 0
+) {
+    val scanned get() = src == "scan"
+    val volts get() = voltCv / 100.0
+}
+
+// Text heard on the Meshtastic channel. Only arrives while MeshScan or MeshChat
+// owns the radio on the device — one radio can't watch both networks.
+data class MeshMsg(val from: String, val text: String, val rssi: Int, val mine: Boolean)
+
+// The Meshtastic network the device is configured for, plus what it derives to.
+// Mirrors ctx.meshCfg / the MeshCfg screen.
+data class MeshCfg(
+    val region: Int = 0, val preset: Int = 0, val chan: String = "", val psk: String = "AQ==",
+    val longName: String = "", val shortName: String = "", val role: Int = 1, val annc: Int = 0,
+    val freq: Long = 0, val sf: Int = 0, val bw: Int = 0, val cr: Int = 0, val pwr: Int = 0,
+    val hash: Int = 0, val slot: Int = 0, val slots: Int = 0, val id: String = "",
+    val effName: String = "", val effLong: String = "", val effShort: String = ""
+) {
+    val freqMhz get() = freq / 1e6
+}
+
+// Region/preset/role labels come from the firmware's own tables rather than a copy
+// in the app, so adding a preset on the device does not need an app release.
+data class MeshOpts(
+    val regions: List<String> = emptyList(),
+    val presets: List<String> = emptyList(),
+    val roles: List<String> = emptyList(),
+    val roleVals: List<Int> = emptyList()
+)
 data class Contact(val addr: String, val name: String, val blocked: Boolean, val favorite: Boolean)
 data class IrCode(val index: Int, val label: String, val addr: Int, val cmd: Int)
 data class Identity(val name: String = "node", val addr: String = "0000")
@@ -64,6 +97,11 @@ class BleManager(private val ctx: Context) {
     val mesh = mutableStateListOf<MeshInfo>()
     val contacts = mutableStateListOf<Contact>()
     val irCodes = mutableStateListOf<IrCode>()
+    val meshMessages = mutableStateListOf<MeshMsg>()
+    var meshCfg by mutableStateOf(MeshCfg()); private set
+    var meshOpts by mutableStateOf(MeshOpts()); private set
+    var meshErr by mutableStateOf("")                 // last rejected Meshtastic setting
+    var nodeInfoResult by mutableStateOf<Boolean?>(null)
     var status by mutableStateOf(Status()); private set
     var identity by mutableStateOf(Identity()); private set
     var ntpResult by mutableStateOf<Boolean?>(null)   // null = idle/pending, true/false = last outcome
@@ -128,6 +166,32 @@ class BleManager(private val ctx: Context) {
     fun requestRoster() { main.post { contacts.clear() }; send("{\"c\":\"get\",\"w\":\"roster\"}") }
     fun requestStatus() = send("{\"c\":\"get\",\"w\":\"status\"}")
     fun requestIrCodes() { main.post { irCodes.clear() }; send("{\"c\":\"get\",\"w\":\"ir\"}") }
+    fun requestMeshCfg() = send("{\"c\":\"get\",\"w\":\"meshcfg\"}")
+    fun requestMeshOpts() = send("{\"c\":\"get\",\"w\":\"meshopts\"}")
+
+    // Push one or more Meshtastic settings. The device saves to NVS and echoes the
+    // whole config back, so the UI mirrors what the device accepted rather than
+    // what was typed — a rejected PSK arrives as a `merr` and leaves the key alone.
+    fun setMeshCfg(
+        region: Int? = null, preset: Int? = null, chan: String? = null, psk: String? = null,
+        longName: String? = null, shortName: String? = null, role: Int? = null, annc: Int? = null
+    ) {
+        val o = JSONObject().put("c", "meshcfg")
+        region?.let { o.put("region", it) }
+        preset?.let { o.put("preset", it) }
+        chan?.let { o.put("chan", it) }
+        psk?.let { o.put("psk", it) }
+        longName?.let { o.put("long", it) }
+        shortName?.let { o.put("short", it) }
+        role?.let { o.put("role", it) }
+        annc?.let { o.put("annc", it) }
+        main.post { meshErr = "" }
+        send(o.toString())
+    }
+
+    // Announce ourselves on the Meshtastic channel, so we appear by name instead of
+    // as a bare "!xxxxxxxx" in everyone's node list.
+    fun meshAnnounce() { main.post { nodeInfoResult = null }; send("{\"c\":\"nodeinfo\"}") }
 
     // IR remote programming. The device owns the table (NVS); every mutation
     // echoes the whole list back, so the UI just mirrors what it receives.
@@ -164,7 +228,11 @@ class BleManager(private val ctx: Context) {
     fun sendAlert(label: String) { send(JSONObject().put("c", "alert").put("code", 0).put("label", label).toString()); note("alert: $label") }
     fun sendDistress() { send("{\"c\":\"distress\"}"); note("DISTRESS sent") }
     fun sendCountdown(secs: Int) { send(JSONObject().put("c", "countdown").put("secs", secs).put("code", 0).toString()); note("countdown ${secs}s") }
-    fun meshSendText(t: String) { if (t.isBlank()) return; main.post { meshTxResult = null }; send(JSONObject().put("c", "meshtx").put("t", t).toString()) }
+    fun meshSendText(t: String) {
+        if (t.isBlank()) return
+        main.post { meshTxResult = null; meshMessages.add(MeshMsg("me", t, 0, true)) }
+        send(JSONObject().put("c", "meshtx").put("t", t).toString())
+    }
     fun meshSendPosition() { main.post { meshTxResult = null }; send("{\"c\":\"meshtx\",\"pos\":1}") }
 
     private fun note(s: String) = main.post { opsNote = s }
@@ -188,6 +256,10 @@ class BleManager(private val ctx: Context) {
             }
             main.post { conn = ConnState.Connected; deviceName = g.device.name ?: "" }
             requestStatus()
+            // The enum tables and current Meshtastic config are small and needed by
+            // the Mesh tab before the user touches anything, so pull them up front.
+            requestMeshOpts()
+            requestMeshCfg()
         }
 
         // Android <13
@@ -246,6 +318,26 @@ class BleManager(private val ctx: Context) {
                 }
                 "ntp" -> ntpResult = o.optInt("ok") == 1
                 "meshtx" -> meshTxResult = o.optInt("ok") == 1
+                "mtxt" -> meshMessages.add(MeshMsg(o.optString("from"), o.optString("t"), o.optInt("rssi"), false))
+                "nodeinfo" -> nodeInfoResult = o.optInt("ok") == 1
+                "merr" -> meshErr = o.optString("msg")
+                "mcfg" -> meshCfg = MeshCfg(
+                    region = o.optInt("region"), preset = o.optInt("preset"),
+                    chan = o.optString("chan"), psk = o.optString("psk"),
+                    longName = o.optString("long"), shortName = o.optString("short"),
+                    role = o.optInt("role"), annc = o.optInt("annc"),
+                    freq = o.optLong("freq"), sf = o.optInt("sf"), bw = o.optInt("bw"),
+                    cr = o.optInt("cr"), pwr = o.optInt("pwr"), hash = o.optInt("hash"),
+                    slot = o.optInt("slot"), slots = o.optInt("slots"), id = o.optString("id"),
+                    effName = o.optString("effname"), effLong = o.optString("efflong"),
+                    effShort = o.optString("effshort")
+                )
+                "mopt" -> meshOpts = MeshOpts(
+                    regions = o.optJSONArray("regions").toStringList(),
+                    presets = o.optJSONArray("presets").toStringList(),
+                    roles = o.optJSONArray("roles").toStringList(),
+                    roleVals = o.optJSONArray("rolevals").toIntList()
+                )
             }
         }
     }
@@ -258,9 +350,24 @@ class BleManager(private val ctx: Context) {
 
     private fun upsertMesh(o: JSONObject) {
         val id = o.optString("id")
-        val v = MeshInfo(id, o.optString("name"), o.optDouble("lat", 0.0), o.optDouble("lon", 0.0),
-            o.optInt("batt"), o.has("lat"))
+        val v = MeshInfo(
+            id = id, name = o.optString("name"), short = o.optString("short"),
+            lat = o.optDouble("lat", 0.0), lon = o.optDouble("lon", 0.0), hasPos = o.has("lat"),
+            batt = o.optInt("batt"), voltCv = o.optInt("volt"), role = o.optString("role"),
+            hw = o.optString("hw"), rssi = o.optInt("rssi"), src = o.optString("src"),
+            age = o.optLong("age")
+        )
         val i = mesh.indexOfFirst { it.id == id }
         if (i >= 0) mesh[i] = v else mesh.add(v)
     }
+}
+
+private fun org.json.JSONArray?.toStringList(): List<String> {
+    if (this == null) return emptyList()
+    return (0 until length()).map { optString(it) }
+}
+
+private fun org.json.JSONArray?.toIntList(): List<Int> {
+    if (this == null) return emptyList()
+    return (0 until length()).map { optInt(it) }
 }

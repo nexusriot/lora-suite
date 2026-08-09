@@ -4,6 +4,7 @@
 #include <cstring>
 #include "../shell/app.h"
 #include "../shell/context.h"
+#include "../shell/ble_bridge.h"
 #include "../services/lora_service.h"
 #include "../proto/meshtastic.h"
 #include "../ui/theme.h"
@@ -141,10 +142,12 @@ private:
   static void rawTrampoline(const uint8_t* buf, size_t n, const RxMeta& m) {
     if (active_) active_->handleRaw(buf, n, m);
   }
-  void handleRaw(const uint8_t* buf, size_t n, const RxMeta&) {
+  void handleRaw(const uint8_t* buf, size_t n, const RxMeta& m) {
     MeshPacket p;
-    if (meshtastic_decode(buf, n, ctx.meshCfg.key, ctx.meshCfg.keyLen, p) && p.hasText)
+    if (meshtastic_decode(buf, n, ctx.meshCfg.key, ctx.meshCfg.keyLen, p) && p.hasText) {
       add(p.from, false, p.text);
+      ble::onMeshText(p.from, p.text, m.rssi);   // mirror to the phone bridge
+    }
   }
 };
 
