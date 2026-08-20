@@ -35,7 +35,6 @@ public:
     active_ = this;
     preset_ = ctx.meshCfg.preset;
     if (ctx.lora) {
-      saved_ = ctx.cfg;
       ctx.lora->setRxOnly(true);
       ctx.lora->onRawReceive(&MeshChat::rawTrampoline);
       applyPreset();
@@ -45,7 +44,7 @@ public:
     if (ctx.lora) {
       ctx.lora->onRawReceive(nullptr);
       ctx.lora->setRxOnly(false);
-      ctx.lora->applyConfig(saved_);
+      ctx.lora->applyConfig(ctx.cfg);   // current profile, not an entry-time snapshot
       ctx.lora->startReceive();
     }
     active_ = nullptr;
@@ -97,7 +96,6 @@ private:
   static const int RING = 20;
   static const int ROWS = 8;
   static inline MeshChat* active_ = nullptr;
-  RadioCfg saved_;
   Msg log_[RING] = {};
   int count_ = 0;
   char input_[64] = {0};

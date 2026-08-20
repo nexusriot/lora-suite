@@ -6,6 +6,7 @@
 #include "proto/dedup.h"
 #include "proto/defrag.h"
 #include "proto/squeeze.h"
+#include "proto/bgsched.h"
 #include "shell/context.h"
 #include "shell/net.h"
 #include "shell/screen_manager.h"
@@ -16,6 +17,10 @@
 #include "services/storage.h"
 #include "services/clock.h"
 #include "services/audio.h"
+#include "services/uplink.h"
+#include "services/power.h"
+#include "services/blackbox.h"
+#include "services/worker.h"
 #include "hal/spi_bus.h"
 #include "ui/theme.h"
 
@@ -55,6 +60,7 @@
 #include "apps/ledger.h"
 #include "apps/reflex.h"
 #include "apps/reactor.h"
+#include "apps/blackbox_app.h"
 #include "apps/klaxon.h"
 #include "apps/telemetry.h"
 #include "apps/dropbox.h"
@@ -102,6 +108,7 @@ static Coulomb     coulomb;
 static Ledger      ledgerApp;
 static Reflex      reflexApp;
 static Reactor     reactor;
+static BlackboxApp blackboxApp;
 static Klaxon     klaxon;
 static TelemetryApp telemetry;
 static Dropbox    dropbox;
@@ -109,7 +116,7 @@ static Dropbox    dropbox;
 static App* apps[] = {
     &courier, &chat, &archiveApp, &recallApp, &contacts, &fleet, &relay, &beacon, &gpsApp, &radar,
     &meshApp, &pathfinder, &breadcrumb, &mayday, &sweep, &meshScan, &meshTx, &meshChat, &meshCfgApp, &monitor, &ranger, &chronos, &countdownApp,
-    &console, &gateway, &probe, &wifiScan, &bluetooth, &settingsApp, &sdUtils, &irBlaster, &recorder, &coulomb, &ledgerApp, &reflexApp, &reactor, &klaxon, &telemetry, &dropbox};
+    &console, &gateway, &probe, &wifiScan, &bluetooth, &settingsApp, &sdUtils, &irBlaster, &recorder, &coulomb, &ledgerApp, &reflexApp, &reactor, &blackboxApp, &klaxon, &telemetry, &dropbox};
 static const int APP_COUNT = sizeof(apps) / sizeof(apps[0]);
 
 static ScreenManager sm;
@@ -117,21 +124,56 @@ static Launcher launcher(apps, APP_COUNT, &sm);
 static Dedup relayDedup;
 static Dedup rxDedup;    // separate: dedups archive/unread per message (not the relay gate)
 static Defrag defrag;    // reassembles multi-fragment text messages
+static BgSchedule bgSched;   // per-app background cadence
+
+// Neighbour duty at or above this counts as a congested cell.
+static const uint8_t CELL_BUSY_PCT = 70;
 static M5Canvas canvas(&M5Cardputer.Display);
 
-// Gateway/Uplink: re-encode a heard frame to its on-air bytes and stream it out
-// the USB serial console as one JSON line (feeds tools/lorakit dissect + a
-// meshobserv fork). Uses printf, not Serial: on the Cardputer-Adv the console is
-// the USB-Serial-JTAG the host sees, and Arduino `Serial` (USB CDC) is not wired.
+// Gateway/Uplink: re-encode a heard packet to its on-air bytes and stream it out
+// as one JSON line — to the USB serial console always, and to an MQTT broker when
+// that is configured (feeds tools/lorakit dissect, a meshobserv fork, or any
+// subscriber). Uses printf, not Serial: on the Cardputer-Adv the console is the
+// USB-Serial-JTAG the host sees, and Arduino `Serial` (USB CDC) is not wired.
+//
+// Build one uplink line into `out`. `proto` is "ls" for our own frames and "mt"
+// for foreign packets heard on a Meshtastic channel; consumers key off it rather
+// than guessing from the payload.
+static size_t gatewayLine(char* out, size_t cap, const char* proto,
+                          const uint8_t* bytes, size_t n, const RxMeta& m) {
+  size_t o = (size_t)snprintf(out, cap, "{\"p\":\"%s\",\"t\":%lu,\"rssi\":%d,\"snr\":%d,\"hex\":\"",
+                              proto, (unsigned long)m.when, m.rssi, (int)m.snr);
+  for (size_t i = 0; i < n && o + 3 < cap; i++) o += (size_t)snprintf(out + o, cap - o, "%02x", bytes[i]);
+  if (o + 3 < cap) o += (size_t)snprintf(out + o, cap - o, "\"}");
+  return o;
+}
+
+// Emit a line to every enabled uplink: the USB console always, and the MQTT
+// broker when that is configured and connected.
+static void gatewayEmit(const char* proto, const uint8_t* bytes, size_t n, const RxMeta& m) {
+  char line[240];
+  if (!gatewayLine(line, sizeof(line), proto, bytes, n, m)) return;
+  printf("%s\n", line);          // printf, not Serial: the console here is USB-Serial-JTAG
+  uplink::publish(line);         // no-op unless the MQTT uplink is enabled
+  ctx.gatewaySent++;
+}
+
 static void emitGateway(const Frame& f, const RxMeta& m) {
   uint8_t buf[MAX_FRAME];
   size_t n = encode(f, buf, sizeof(buf));
   if (!n) return;
-  printf("{\"t\":%lu,\"rssi\":%d,\"snr\":%d,\"hex\":\"",
-         (unsigned long)m.when, m.rssi, (int)m.snr);
-  for (size_t i = 0; i < n; i++) printf("%02x", buf[i]);
-  printf("\"}\n");
-  ctx.gatewaySent++;
+  gatewayEmit("ls", buf, n, m);
+}
+
+// Every raw packet, independent of whichever app owns the scanner tap. Frames
+// that decode as ours are already handled by onRadioFrame, so this only forwards
+// what does not — i.e. foreign traffic, which in practice is Meshtastic while a
+// Meshtastic app has the radio tuned to their channel.
+static void onRawMonitor(const uint8_t* buf, size_t n, const RxMeta& m) {
+  if (!ctx.gatewayOn) return;
+  Frame f;
+  if (decode(buf, n, f)) return;              // ours: emitGateway covers it
+  gatewayEmit("mt", buf, n, m);
 }
 
 // A TEXT frame's body, once decrypted: reassemble it if fragmented, decompress
@@ -278,19 +320,43 @@ static void onRadioFrame(Frame& f, const RxMeta& m) {
 // exactly what was on screen when the key was pressed.
 static bool shotPending = false;
 
+// A screenshot is ~65 KB of pixel conversion plus an SD write. Done inline it
+// visibly hitches the loop; handed to the core-0 worker it costs one memcpy here.
+// The framebuffer is copied first because the canvas is redrawn every frame.
+struct ShotJob {
+  char path[32];
+  uint16_t px[ui::SCREEN_W * ui::SCREEN_H];
+};
+static ShotJob* shotJob = nullptr;
+
+static void shotWorker(void* arg) {
+  ShotJob* j = (ShotJob*)arg;
+  if (ctx.store->writeBmp(j->path, j->px, ui::SCREEN_W, ui::SCREEN_H)) audio::tick();
+}
+
 static void takeScreenshot() {
   if (!ctx.store || !ctx.store->sdReady()) return;
-  char path[32];
-  if (!ctx.store->nextShotPath(path, sizeof(path))) return;
+  if (worker::busy()) return;                    // one at a time; the key can be pressed again
   const uint16_t* px = (const uint16_t*)canvas.getBuffer();
   if (!px) return;
-  if (ctx.store->writeBmp(path, px, ui::SCREEN_W, ui::SCREEN_H)) audio::tick();
+  if (!shotJob) shotJob = (ShotJob*)malloc(sizeof(ShotJob));
+  if (!shotJob) return;                          // no heap: skip rather than crash
+  if (!ctx.store->nextShotPath(shotJob->path, sizeof(shotJob->path))) return;
+  memcpy(shotJob->px, px, sizeof(shotJob->px));
+  if (!worker::submit(shotWorker, shotJob)) return;
 }
 
 // Keys the shell claims before any app sees them. Both keyboard paths funnel
 // through here. Everything is gated on consumesText() so these characters stay
 // typeable while an app is capturing text, and can't fire by accident.
 static bool handleGlobalKey(const KeyEvent& ev) {
+  // Any key defers the blanking timer. When the screen is already dark the first
+  // press only wakes it — pressing blind into a dark screen should not fire an
+  // action the operator cannot see.
+  bool wasDark = !power::screenOn();
+  power::noteInput();
+  if (wasDark) return true;
+
   if (!ev.ch || (sm.top() && sm.top()->consumesText())) return false;
   if (ev.ch == '\\') {
     // panic() only arms a confirm prompt; it does not transmit until Enter.
@@ -392,7 +458,7 @@ void setup() {
   SpiBus::begin();
 
   storage.begin();
-  { uint8_t b, v; storage.loadSettings(b, v); M5Cardputer.Display.setBrightness(b); audio::setVolume(v); }
+  { uint8_t b, v; storage.loadSettings(b, v); audio::setVolume(v); }
   storage.loadIdentity(ctx.myAddr, ctx.callName, sizeof(ctx.callName));
   if (ctx.myAddr == 0 || ctx.myAddr == ADDR_BROADCAST) {
     uint64_t mac = ESP.getEfuseMac();
@@ -406,11 +472,11 @@ void setup() {
   storage.loadMeshCfg(ctx.meshCfg);   // falls back to the public EU_868 LongFast defaults
   if (!storage.loadIrCodes(ctx.irCodes)) ctx.irCodes.loadDefaults();
 
-  char psk[24] = {0};
-  if (storage.loadProfile(storage.activeSlot(), ctx.cfg, psk, sizeof(psk)) && psk[0])
-    ctx.channel.setPSK(psk);
+  if (storage.loadProfile(storage.activeSlot(), ctx.cfg, ctx.psk, sizeof(ctx.psk)) && ctx.psk[0])
+    ctx.channel.setPSK(ctx.psk);          // epoch applied later, once UTC is known
   else
     ctx.channel.clear();
+  ctx.keyRotMin = storage.loadKeyRotation();
 
   ctx.lora = &loraSvc;
   ctx.gps = &gpsSvc;
@@ -418,14 +484,29 @@ void setup() {
   ctx.clock = &clk;
   clk.attach(&gpsSvc);
 
+  // After ctx.store is wired: begin() loads and saves the crash log through it,
+  // and would silently do neither if called earlier.
+  blackbox::begin();      // reset reason + breadcrumb -> crash log, and arm the watchdog
+
   gpsSvc.begin();
   storage.sdBegin();
   loraSvc.onReceive(onRadioFrame);
+  loraSvc.onRawMonitor(onRawMonitor);   // Gateway sees foreign packets too
+  // Safe mode leaves the network-facing extras off: a node that has been crash
+  // looping is more useful relaying than repeating whatever killed it.
+  if (!blackbox::safeMode()) {
+    uplink::Config uc;
+    if (storage.loadUplink(uc)) uplink::begin(uc);
+  }
+  power::begin();
+  worker::begin();        // core-0 job queue (screenshot encode, and future offloads)
   if (!loraSvc.begin(ctx.cfg)) {
     M5Cardputer.Display.fillScreen(theme::CRIT);
     M5Cardputer.Display.drawString("LoRa init failed", 10, 60);
   }
 
+  launcher.begin();       // build the app index and restore favourites
+  for (int i = 0; i < APP_COUNT; i++) bgSched.setPeriod(i, apps[i]->backgroundPeriodMs());
   sm.begin(&launcher);
 }
 
@@ -435,6 +516,8 @@ void loop() {
   gpsSvc.loop();
   clk.loop();
   ble::loop();
+  uplink::loop();          // MQTT gateway state machine (no-op unless enabled)
+  power::loop();           // screen blanking + light sleep
   ctx.timeSource = clk.source();
   translateKeys();
   pollKeyboardAdv();
@@ -452,11 +535,25 @@ void loop() {
 
   defrag.sweep(millis());   // reclaim reassemblies whose sender went away
 
-  for (int i = 0; i < APP_COUNT; i++) apps[i]->background();   // background services
+  // Only the apps that asked for a tick, and only when due. Forty virtual calls
+  // per loop was free at ten apps and is not at forty — least of all once light
+  // sleep made every wake cost something.
+  { uint32_t bnow = millis();
+    for (int i = 0; i < APP_COUNT; i++)
+      if (bgSched.due(i, bnow)) apps[i]->background(); }
 
   sm.update();
-  sm.draw(canvas);
-  canvas.pushSprite(0, 0);
-  if (shotPending) { shotPending = false; takeScreenshot(); }
-  delay(10);
+  // Compositing and pushing 240x135 pixels over SPI is pointless with the
+  // backlight off, so a blanked screen skips the work as well as the light.
+  if (power::screenOn()) {
+    sm.draw(canvas);
+    canvas.pushSprite(0, 0);
+    if (shotPending) { shotPending = false; takeScreenshot(); }
+  } else {
+    shotPending = false;
+  }
+
+  blackbox::breadcrumb(sm.top() ? sm.top()->callsign() : "?");
+  blackbox::feed();
+  delay(powerPlanFor(ctx.power).loopDelayMs);
 }

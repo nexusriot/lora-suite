@@ -51,7 +51,7 @@ void footer(M5Canvas& g) {
   g.drawFastHLine(0, y - 1, SCREEN_W, LINE);
 
   uint32_t now = millis();
-  double used = ctx.lora ? ctx.lora->duty().usedFraction(now) : 0.0;
+  double used = ctx.lora ? ctx.lora->dutyUsedFraction(now) : 0.0;
   if (used > 1) used = 1;
 
   int bw = 38, bx = 4, by = y + 3;
@@ -64,7 +64,7 @@ void footer(M5Canvas& g) {
 
   // Time until a typical (40-byte) frame may legally transmit.
   uint32_t toa = (uint32_t)timeOnAirMs(ctx.cfg, 40);
-  uint32_t wait = ctx.lora ? ctx.lora->duty().timeToNextTxMs(now, toa) : 0;
+  uint32_t wait = ctx.lora ? ctx.lora->dutyTimeToNextTxMs(now, toa) : 0;
   if (wait == 0) { g.setTextColor(GOOD, PANEL); std::snprintf(s, sizeof(s), "%d%%", (int)(used * 100)); }
   else if (wait == DutyGovernor::NEVER) { g.setTextColor(CRIT, PANEL); std::snprintf(s, sizeof(s), "FULL"); }
   else { g.setTextColor(WARN, PANEL); std::snprintf(s, sizeof(s), "%lus", (unsigned long)((wait + 999) / 1000)); }

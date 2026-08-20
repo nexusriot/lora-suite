@@ -8,6 +8,7 @@
 #include "../services/storage.h"
 #include "../services/audio.h"
 #include "../services/clock.h"
+#include "../services/blackbox.h"
 #include "../proto/meshtastic.h"
 #include "../proto/squeeze.h"
 #include "../proto/defrag.h"
@@ -28,7 +29,7 @@ static Health buildHealth() {
   h.uptimeHr = (uint8_t)((millis() / 3600000UL) & 0xFF);
   uint32_t heapKb = ESP.getFreeHeap() / 1024;
   h.heapKb = heapKb > 255 ? 255 : (uint8_t)heapKb;
-  double duty = ctx.lora ? ctx.lora->duty().usedFraction(millis()) : 0.0;
+  double duty = ctx.lora ? ctx.lora->dutyUsedFraction(millis()) : 0.0;
   h.dutyPct = (uint8_t)(duty * 100.0);
   float tmp = 0;
   M5.Imu.getTemp(&tmp);
@@ -279,6 +280,18 @@ void runRuleAction(const RuleAction& a) {
   }
 }
 
+bool applyKeyRotation() {
+  if (!ctx.keyRotMin || !ctx.psk[0]) return false;
+  if (!ctx.clock || !ctx.clock->hasUtc()) return false;
+
+  uint32_t epoch = ctx.clock->utc() / ((uint32_t)ctx.keyRotMin * 60u);
+  if (epoch == ctx.keyEpoch) return false;
+
+  ctx.keyEpoch = epoch;
+  ctx.channel.setPSKEpoch(ctx.psk, epoch);
+  return true;
+}
+
 bool ntpSyncViaWifi() {
   if (!ctx.store || !ctx.clock) return false;
   char ssid[33] = {0}, pass[65] = {0};
@@ -288,13 +301,20 @@ bool ntpSyncViaWifi() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid, pass[0] ? pass : nullptr);   // nullptr key = open network
   uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 8000) delay(100);
+  // Feed the watchdog while waiting: this loop alone can outlast the framework's
+  // default timeout, and a time sync must not look like a wedge.
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 8000) {
+    delay(100);
+    blackbox::feed();
+  }
 
   bool ok = false;
   if (WiFi.status() == WL_CONNECTED) {
     configTime(0, 0, "pool.ntp.org", "time.google.com");   // UTC, no DST offset
     struct tm tmv;
-    if (getLocalTime(&tmv, 5000)) {
+    bool got = getLocalTime(&tmv, 5000);
+    blackbox::feed();
+    if (got) {
       time_t now = time(nullptr);
       if (now > 1600000000) {   // sanity: after 2020, so SNTP really landed
         ctx.clock->adopt((uint32_t)now, 3);   // 3 = NTP
@@ -314,7 +334,12 @@ static uint32_t s_meshSeq = 0;
 // our config. While this runs we are off our own channel, so it is deliberately
 // one packet per call.
 static bool meshTxRaw(const uint8_t* frame, size_t n) {
-  if (!frame || n == 0) return false;
+  if (!frame || n == 0 || !ctx.lora) return false;
+  // Refuse while MeshScan/MeshChat owns the radio. This path retunes and then
+  // restores *our* config, so firing it from a background announce or a phone
+  // command would leave the scanner sitting on our channel while its screen still
+  // claims a Meshtastic preset. Those apps transmit through their own path.
+  if (ctx.lora->rxOnly()) return false;
   RadioCfg saved = ctx.cfg;
   ctx.lora->applyConfig(meshtasticRadioCfg(ctx.meshCfg, ctx.meshCfg.preset));
   bool ok = ctx.lora->transmitRaw(frame, n);

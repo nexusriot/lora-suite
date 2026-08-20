@@ -8,6 +8,8 @@
 #include "../proto/roster.h"
 #include "../proto/rules.h"
 #include "../proto/ircodes.h"
+#include "../proto/powerpolicy.h"
+#include "../proto/crashlog.h"
 #include "../crypto/channel.h"
 #include "archive_log.h"
 
@@ -18,7 +20,7 @@ class GpsService;
 class Storage;
 class Clock;
 
-enum PowerState : uint8_t { PWR_PERF = 0, PWR_BALANCED = 1, PWR_ENDURANCE = 2, PWR_SURVIVAL = 3 };
+// PowerState now lives in proto/powerpolicy.h with the plan table it selects.
 enum PresenceState : uint8_t { PRES_AVAIL = 0, PRES_BUSY = 1, PRES_ENROUTE = 2, PRES_REST = 3 };
 
 // Shared state every app reads and writes. One global instance (ctx) is wired
@@ -36,6 +38,7 @@ struct Context {
   ArchiveLog archive;     // pending message lines to persist (drained by Archive)
   RuleEngine rules;       // Reflex automation rules
   IrCodeSet  irCodes;     // user-editable IR remote codes (NVS, phone-editable)
+  CrashLog   crashes;     // Blackbox: how previous runs ended
   Channel    channel;     // active channel (id + optional key)
   RadioCfg   cfg;         // active radio profile
 
@@ -64,6 +67,12 @@ struct Context {
 
   uint16_t myAddr    = 0; // this node's short address
   char     callName[12] = "node";
+  // Channel PSK kept in RAM so the key can be re-derived when the rotation epoch
+  // advances, and the rotation period (minutes; 0 = off, the default).
+  char     psk[24] = {0};
+  uint16_t keyRotMin = 0;
+  uint32_t keyEpoch = 0;
+
   uint16_t nextMsgId = 1;
   bool     relayOn   = true;
   uint8_t  relayHops = DEFAULT_HOP;

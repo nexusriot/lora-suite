@@ -54,6 +54,8 @@ public:
     M5.Speaker.tone(2000, 300);
   }
 
+  uint16_t backgroundPeriodMs() const override { return 500; }
+
   void background() override {
     uint32_t now = millis();
 

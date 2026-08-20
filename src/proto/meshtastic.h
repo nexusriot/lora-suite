@@ -120,6 +120,11 @@ const char* meshtasticChannelName(const MeshtasticCfg& c, uint8_t preset);
 // For EU_868 the wide presets yield exactly one channel, so this reproduces the
 // familiar 869.525 MHz. VERIFY the channel-number hash for multi-channel regions.
 uint32_t meshtasticFrequencyHz(const MeshtasticCfg& c, uint8_t preset);
+
+// False when the preset's bandwidth is wider than the whole regional allocation
+// (there is then no legal channel — the carrier is centred as a least-bad option
+// and callers should warn rather than transmit).
+bool meshtasticPresetFits(const MeshtasticCfg& c, uint8_t preset);
 uint32_t meshtasticChannelNum(const MeshtasticCfg& c, uint8_t preset);
 uint32_t meshtasticChannelCount(const MeshtasticCfg& c, uint8_t preset);
 

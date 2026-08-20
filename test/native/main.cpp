@@ -8,8 +8,14 @@ int g_fails = 0;
 int main() {
   std::printf("lora-suite native core tests\n");
   run_frame_tests();
+  run_canon_tests();
   run_airtime_tests();
   run_duty_tests();
+  run_scale_tests();
+  run_warp_tests();
+  run_power_tests();
+  run_bandplan_tests();
+  run_mqtt_tests();
   run_dedup_tests();
   run_nodetable_tests();
   run_meshoverlay_tests();

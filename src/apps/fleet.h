@@ -27,6 +27,8 @@ public:
     g.drawLine(x + 13, y + 10, x + 18, y + 10, c);
   }
 
+  uint16_t backgroundPeriodMs() const override { return 2000; }
+
   void background() override {
     // Sole writer of ctx.presence: a Survival-power node advertises RESTING;
     // otherwise the user's chosen state (userPres_) stands.
@@ -104,6 +106,15 @@ public:
       char row[44];
       std::snprintf(row, sizeof(row), "%s%-7s %-4s %c %4d %3lus",
                     s ? ">" : " ", lbl, b, presLetter(nd.presence), nd.rssi, age);
+      // Link trend: is this peer fading, or merely quiet? A single RSSI reading
+      // cannot tell the difference; the slope over the last few samples can.
+      float slope = ctx.nodes.rssiSlope(nd.addr);
+      const char* arrow = slope < -1.5f ? "v" : (slope > 1.5f ? "^" : "");
+      if (arrow[0]) {
+        g.setTextColor(slope < 0 ? theme::WARN : theme::GOOD, theme::BG);
+        g.drawString(arrow, ui::SCREEN_W - 10, y);
+        g.setTextColor(s ? theme::TEXT : theme::MUTED, theme::BG);
+      }
       uint16_t col = s ? theme::ACCENT
                    : (nd.hasHealth && nd.battPct < 20) ? theme::CRIT
                    : (age > 120) ? theme::MUTED : theme::TEXT;

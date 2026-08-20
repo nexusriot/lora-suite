@@ -37,7 +37,6 @@ public:
     lastRssi_ = 0;
     preset_ = ctx.meshCfg.preset;   // start where the operator says the mesh is
     if (ctx.lora) {
-      saved_ = ctx.cfg;                               // remember our own profile
       ctx.lora->setRxOnly(true);                       // receive-only: never TX here
       ctx.lora->onRawReceive(&MeshScan::rawTrampoline);
       applyPreset();                                   // tune to the current preset
@@ -57,7 +56,10 @@ public:
     if (ctx.lora) {
       ctx.lora->onRawReceive(nullptr);
       ctx.lora->setRxOnly(false);
-      ctx.lora->applyConfig(saved_);                   // put our radio back
+      // Restore the *current* profile, not a snapshot taken on entry: the phone
+      // bridge can change the radio config while this screen is open, and applying
+      // a stale copy would silently undo it.
+      ctx.lora->applyConfig(ctx.cfg);
       ctx.lora->startReceive();
     }
     active_ = nullptr;
@@ -119,7 +121,6 @@ public:
 private:
   static inline MeshScan* active_ = nullptr;
   static const uint32_t CYCLE_MS = 15000;   // auto-advance the scan preset every 15 s
-  RadioCfg saved_;
   uint32_t heard_ = 0, decoded_ = 0, lastMs_ = 0, texts_ = 0;
   int16_t lastRssi_ = 0;
   char lastText_[64] = {0};

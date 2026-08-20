@@ -60,6 +60,8 @@ public:
   // something you want to depend on leaving a screen open. It is off by default:
   // each announce retunes the radio to the Meshtastic preset and back, so we are
   // briefly deaf to our own channel.
+  uint16_t backgroundPeriodMs() const override { return 5000; }
+
   void background() override {
     if (!ctx.meshCfg.announceMin) return;
     uint32_t now = millis();
@@ -93,11 +95,16 @@ public:
 
     // Derived values — what these settings actually put on the air.
     RadioCfg rc = meshtasticRadioCfg(c, c.preset);
+    bool fits = meshtasticPresetFits(c, c.preset);
     char d[20];
     int ry = ui::BODY_Y + 2;
-    g.setTextColor(theme::RF, theme::BG);
+    g.setTextColor(fits ? theme::RF : theme::CRIT, theme::BG);
     std::snprintf(d, sizeof(d), "%.4f MHz", rc.freqHz / 1e6);
     g.drawString(d, 150, ry); ry += 11;
+    if (!fits) {
+      g.setTextColor(theme::CRIT, theme::BG);
+      g.drawString("too wide!", 150, ry); ry += 11;
+    }
     g.setTextColor(theme::MUTED, theme::BG);
     std::snprintf(d, sizeof(d), "SF%u %uk 4/%u", rc.sf, (unsigned)(rc.bwHz / 1000), rc.cr);
     g.drawString(d, 150, ry); ry += 11;

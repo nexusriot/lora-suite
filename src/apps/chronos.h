@@ -30,6 +30,20 @@ public:
   void onKey(const KeyEvent& k) override {
     if (k.enter) {
       broadcast();   // manual sync push
+    } else if (k.ch == 'k') {
+      // Cycle the key-rotation period. Off by default: turning it on changes the
+      // derived key and the channel id, so every node in the net must agree.
+      static const uint16_t OPTS[4] = {0, 60, 360, 1440};
+      int i = 0;
+      for (int j = 0; j < 4; j++) if (OPTS[j] == ctx.keyRotMin) i = j;
+      ctx.keyRotMin = OPTS[(i + 1) % 4];
+      if (ctx.store) ctx.store->saveKeyRotation(ctx.keyRotMin);
+      if (!ctx.keyRotMin && ctx.psk[0]) {          // back to the static key
+        ctx.channel.setPSK(ctx.psk);
+        ctx.keyEpoch = 0;
+      } else {
+        applyKeyRotation();
+      }
     } else if (k.ch == 'n' || k.ch == 'N') {
       // Blocks up to ~13 s while WiFi associates + SNTP replies; the UI can't
       // repaint mid-call, so we just latch the outcome for the next frame.
@@ -37,7 +51,10 @@ public:
     }
   }
 
+  uint16_t backgroundPeriodMs() const override { return 1000; }
+
   void background() override {
+    applyKeyRotation();   // rolls the key when the epoch advances
     uint32_t now = millis();
     if (now - last_ < PERIOD_MS) return;
     last_ = now;
@@ -86,7 +103,12 @@ public:
     }
 
     g.setTextColor(theme::MUTED, theme::BG);
-    g.drawString("Enter: push  n: NTP/WiFi", 6, ui::SCREEN_H - ui::FOOTER_H - 12);
+    {
+      char hint[44];
+      if (ctx.keyRotMin) std::snprintf(hint, sizeof(hint), "Enter push  n NTP  k rot %um", ctx.keyRotMin);
+      else std::snprintf(hint, sizeof(hint), "Enter push  n NTP  k key-rot off");
+      g.drawString(hint, 6, ui::SCREEN_H - ui::FOOTER_H - 12);
+    }
     ui::footer(g);
   }
 

@@ -4,6 +4,7 @@
 #include <M5Cardputer.h>
 #include <cstring>
 #include <cstdio>
+#include <atomic>
 #include "context.h"
 #include "net.h"
 #include "../services/lora_service.h"
@@ -12,6 +13,7 @@
 #include "../services/audio.h"
 #include "../services/clock.h"
 #include "../services/ir.h"
+#include "../services/uplink.h"
 
 namespace ls {
 namespace ble {
@@ -26,16 +28,19 @@ static volatile bool s_connected = false;
 static NimBLECharacteristic* s_tx = nullptr;
 static uint32_t s_lastStatus = 0;
 
-// Single-slot mailbox: the BLE host task drops a command here; the main loop drains it.
+// Single-slot mailbox: the BLE host task drops a command here; the main loop drains
+// it. The two run on different cores, so the flag is a release/acquire atomic
+// rather than a plain volatile — volatile orders the compiler but not the store
+// buffer, which could let the consumer see "pending" before the bytes land.
 static char s_cmd[220];
-static volatile bool s_cmdPending = false;
+static std::atomic<bool> s_cmdPending{false};
 
 static void enqueueCmd(const char* p, size_t n) {
-  if (s_cmdPending) return;                 // busy — drop (phone can retry)
+  if (s_cmdPending.load(std::memory_order_acquire)) return;   // busy — drop (phone can retry)
   if (n >= sizeof(s_cmd)) n = sizeof(s_cmd) - 1;
   std::memcpy(s_cmd, p, n);
   s_cmd[n] = 0;
-  s_cmdPending = true;                       // set last: hands off to the main loop
+  s_cmdPending.store(true, std::memory_order_release);        // publishes the bytes above
 }
 
 static void pushChunks(const char* buf, size_t n) {
@@ -86,7 +91,7 @@ static void pushStatus() {
   d["pwr"] = (uint8_t)ctx.power;
   d["gw"] = ctx.gatewayOn ? 1 : 0;
   d["unread"] = ctx.unread;
-  d["duty"] = (uint8_t)(ctx.lora ? ctx.lora->duty().usedFraction(millis()) * 100.0 : 0.0);
+  d["duty"] = (uint8_t)(ctx.lora ? ctx.lora->dutyUsedFraction(millis()) * 100.0 : 0.0);
   pushDoc(d);
 }
 
@@ -200,11 +205,57 @@ static void pushMeshCfg() {
   d["hash"] = meshtasticChannelHash(c, c.preset);
   d["slot"] = meshtasticChannelNum(c, c.preset);
   d["slots"] = meshtasticChannelCount(c, c.preset);
+  d["fits"] = meshtasticPresetFits(c, c.preset) ? 1 : 0;   // 0 = preset wider than the band
   d["id"] = id;
   d["effname"] = meshtasticChannelName(c, c.preset);
   d["efflong"] = lname;
   d["effshort"] = sname;
   pushDoc(d);
+}
+
+// The command surface, described by the firmware that implements it.
+//
+// `mopt` proved the principle for enum tables; this extends it to the commands
+// themselves. The phone can then render a generic console — and, more to the
+// point, a firmware that grows a command does not need an app release for it to
+// be reachable. One event per command keeps each line well inside the MTU.
+struct CmdDesc { const char* name; const char* params; const char* help; };
+
+static const CmdDesc COMMANDS[] = {
+  {"tx",       "to:hex,t:str",                    "send text"},
+  {"get",      "w:status|nodes|mesh|roster|ir|meshcfg|meshopts|schema", "fetch state"},
+  {"cfg",      "name:str,addr:hex,region:int,bright:int,vol:int,psk:str,wssid:str,wpass:str", "settings"},
+  {"pres",     "p:int",                           "presence 0-3"},
+  {"beacon",   "",                                "broadcast GPS"},
+  {"ping",     "to:hex",                          "ping a node"},
+  {"alert",    "code:int,label:str",              "pager alert"},
+  {"distress", "",                                "URGENT distress"},
+  {"countdown","secs:int,code:int",               "mesh timer"},
+  {"gw",       "on:int",                          "gateway capture"},
+  {"uplink",   "host:str,port:int,topic:str,user:str,pass:str,on:int", "MQTT uplink"},
+  {"ntp",      "",                                "sync time over WiFi"},
+  {"meshtx",   "t:str,pos:int",                   "send into Meshtastic"},
+  {"meshcfg",  "region:int,preset:int,chan:str,psk:str,long:str,short:str,role:int,annc:int", "Meshtastic network"},
+  {"nodeinfo", "",                                "announce on Meshtastic"},
+  {"irset",    "i:int,label:str,addr:int,cmd:int","store IR code"},
+  {"irdel",    "i:int",                           "delete IR code"},
+  {"irsend",   "i:int",                           "transmit IR code"},
+};
+
+static void pushSchema() {
+  JsonDocument d;
+  d["e"] = "schema";
+  d["n"] = (uint8_t)(sizeof(COMMANDS) / sizeof(COMMANDS[0]));
+  d["fw"] = PROTO_VERSION;
+  pushDoc(d);
+  for (const CmdDesc& c : COMMANDS) {
+    JsonDocument e;
+    e["e"] = "cmd";
+    e["c"] = c.name;
+    e["p"] = c.params;
+    e["h"] = c.help;
+    pushDoc(e);
+  }
 }
 
 // The enum tables, sent once so the phone labels regions/presets/roles from the
@@ -304,7 +355,10 @@ static void applyCfg(JsonDocument& d) {
       case 1: ctx.cfg.freqHz = 915000000; ctx.cfg.power = 20; break;
       default: ctx.cfg.freqHz = 923000000; ctx.cfg.power = 16; break;
     }
-    if (ctx.lora) ctx.lora->applyConfig(ctx.cfg);
+    // Don't retune under a Meshtastic app that owns the radio — it would be sitting
+    // on the wrong channel until its next tick. The new profile is stored either
+    // way and takes effect when that app exits (its onExit applies ctx.cfg).
+    if (ctx.lora && !ctx.lora->rxOnly()) ctx.lora->applyConfig(ctx.cfg);
   }
   // echo the current identity back as an ack
   JsonDocument a;
@@ -335,6 +389,7 @@ static void handleCmd(const char* json) {
     else if (!std::strcmp(w, "ir")) pushIrCodes();
     else if (!std::strcmp(w, "meshcfg")) pushMeshCfg();
     else if (!std::strcmp(w, "meshopts")) pushMeshOpts();
+    else if (!std::strcmp(w, "schema")) pushSchema();
   } else if (!std::strcmp(c, "cfg")) {
     applyCfg(d);
   } else if (!std::strcmp(c, "ntp")) {
@@ -347,7 +402,36 @@ static void handleCmd(const char* json) {
     pushStatus();
   } else if (!std::strcmp(c, "gw")) {
     ctx.gatewayOn = (d["on"] | 0) != 0;
+    if (!ctx.gatewayOn) uplink::enable(false);
     pushStatus();
+  } else if (!std::strcmp(c, "uplink")) {
+    // Broker settings and/or the on/off switch. Any omitted field keeps its
+    // stored value, so the phone can flip the switch without resending secrets.
+    uplink::Config uc;
+    if (ctx.store) ctx.store->loadUplink(uc);
+    if (d["host"].is<const char*>()) std::snprintf(uc.host, sizeof(uc.host), "%s", d["host"].as<const char*>());
+    if (d["port"].is<int>()) uc.port = (uint16_t)d["port"].as<int>();
+    if (d["topic"].is<const char*>()) std::snprintf(uc.topic, sizeof(uc.topic), "%s", d["topic"].as<const char*>());
+    if (d["user"].is<const char*>()) std::snprintf(uc.user, sizeof(uc.user), "%s", d["user"].as<const char*>());
+    if (d["pass"].is<const char*>()) std::snprintf(uc.pass, sizeof(uc.pass), "%s", d["pass"].as<const char*>());
+    if (ctx.store) ctx.store->saveUplink(uc);
+    uplink::begin(uc);
+    if (d["on"].is<int>()) {
+      bool on = d["on"].as<int>() != 0;
+      if (on) ctx.gatewayOn = true;
+      uplink::enable(on);
+    }
+    JsonDocument a;
+    a["e"] = "uplink";
+    a["host"] = uc.host;
+    a["port"] = uc.port;
+    a["topic"] = uc.topic;
+    a["user"] = uc.user;
+    a["on"] = uplink::enabled() ? 1 : 0;
+    a["state"] = uplink::stateName();
+    a["sent"] = uplink::sent();
+    a["drop"] = uplink::dropped();
+    pushDoc(a);            // the password is deliberately never echoed back
   } else if (!std::strcmp(c, "beacon")) {
     if (ctx.gps && ctx.gps->hasFix()) {
       Position p;
@@ -464,9 +548,9 @@ bool connected() { return s_connected; }
 
 void loop() {
   if (!s_enabled) return;
-  if (s_cmdPending) {
+  if (s_cmdPending.load(std::memory_order_acquire)) {
     handleCmd(s_cmd);            // executed on the main loop, not the BLE task
-    s_cmdPending = false;
+    s_cmdPending.store(false, std::memory_order_release);
   }
   if (s_connected && millis() - s_lastStatus > 3000) {
     s_lastStatus = millis();

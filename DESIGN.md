@@ -1,6 +1,6 @@
 # LoRa Suite — Design
 
-A multi-app LoRa toolkit (39 apps) for the **M5Stack Cardputer-Adv** + **Cap LoRa868**
+A multi-app LoRa toolkit (40 apps) for the **M5Stack Cardputer-Adv** + **Cap LoRa868**
 (SX1262 radio + ATGM336H GPS), at `/home/vlad/workspace/my/lora-suite`. This document
 is the maintainable companion to the rendered [design brief](docs/design-brief.html);
 see [ROADMAP.md](ROADMAP.md) for the feature backlog and [README.md](README.md) for
@@ -12,21 +12,25 @@ the user-facing overview.
   framing, crypto, mesh dedup, duty accounting — live in shared services. Adding
   an app means writing a screen, not a driver.
 - **The portable core is host-tested.** Everything in `src/proto` and `src/crypto`
-  is dependency-free C++ with native unit tests (`test/native/run.sh`, 1023 checks),
+  is dependency-free C++ with native unit tests (`test/native/run.sh`, 174k checks incl. a 60-day virtual-clock soak),
   so protocol/codec/logic bugs are caught without hardware.
-- **Respect the band.** 868 MHz is duty-limited (~1%); a governor meters every
-  transmission and the Marshal scheduler gates all TX.
+- **Respect the band.** Airtime is metered **per regulatory sub-band** — the limits
+  are not uniform (868.0–868.6 is 1%, 869.4–869.65 is 10% at 500 mW) — and the
+  Marshal scheduler gates every transmission, including the raw path used for
+  foreign protocols.
 
 ## Layers
 
 ```
-apps/      38 keyboard-driven screens (each an App subclass)
+apps/      40 keyboard-driven screens (each an App subclass)
 shell/     launcher · screen manager · context (ctx) · net glue · archive FIFO · ble_bridge
 ui/        theme (RGB565 palette) · widgets (header/footer/status bar)
-services/  lora (RadioLib SX1262) · gps (TinyGPSPlus) · storage (NVS+SD) · clock · audio · ir
-proto/     frame · airtime · duty · dedup · nodetable · geo · payloads · qos · txqueue
+services/  lora (RadioLib SX1262) · gps (TinyGPSPlus) · storage (NVS+SD) · clock · audio · ir · uplink
+           power (plans/blanking/sleep) · blackbox (watchdog + crash log) · worker (core 0)
+proto/     frame · airtime · duty · bandplan · dedup · nodetable · geo · payloads · qos · txqueue
            roster · solar · ledger · rules · meshoverlay · meshtastic · protobuf_lite · nec
-           base64
+           base64 · mqtt · powerpolicy · crashlog · applist · bgsched · configbundle
+           mstime (wrap-safe millis comparisons)
            squeeze · defrag · wavfmt · bmp · battlog · ircodes    (portable, tested)
 crypto/    chacha20 · channel · aes · sha256 (HMAC/HKDF)          (portable, tested)
 hal/       pins.h · spi_bus (shared radio+SD mutex)
@@ -107,7 +111,9 @@ encrypt → MAC. **RX** — verify MAC → decrypt → reassemble → decompress
 - **Marshal** (`services/lora_service`) — `sendFrame()` enqueues into a priority
   `TxQueue` (QoS by class, age-promotion capped below alerts); `pump()` (each
   loop) does CAD listen-before-talk + the duty gate, transmits one frame, and
-  charges the `DutyGovernor` + `AirLedger`. `cancel()` powers Recall.
+  charges the sub-band's governor (`BandDuty`) + `AirLedger`. `cancel()` powers
+  Recall. `transmitRaw()` — the foreign-protocol path — goes through the same duty
+  gate, and refuses to run while an app owns the radio in receive-only mode.
 - **Pulse + Presence** — a 7-byte health TLV (batt/uptime/heap/duty/temp/reboot/
   presence) piggybacks on BEACON/TELEMETRY/PONG behind `FLAG_HEALTH`, stripped
   centrally; Fleet renders it. Presence is one byte of that TLV.
@@ -120,6 +126,70 @@ encrypt → MAC. **RX** — verify MAC → decrypt → reassemble → decompress
   events evaluate in `onRadioFrame`; timer/battery events on the app's
   `background()`. Actions route through the duty-gated send path; per-rule
   cooldowns + a self-src guard prevent runaway/loops. Rules persist to NVS.
+- **Power** (`services/power` + `proto/powerpolicy`) — the plan table (CPU clock,
+  brightness *percentage of the operator's setting*, screen-blank timeout, radio RX
+  duty-cycling, light sleep, loop pacing) is pure and unit-tested; the service
+  applies it. Blanking also skips compositing and the SPI push, so a dark screen
+  costs neither backlight nor bus traffic. Light sleep is timer + DIO1 wake, gated
+  by a pure predicate that vetoes on BLE, WiFi, queued TX, recent input or a
+  foreign-protocol app owning the radio — and is **opt-in**, because a light sleep
+  can drop the USB-Serial-JTAG debug console and the keyboard's interrupt line does
+  not fire on this unit (wake is timer-driven, so the sleep quantum is also the
+  worst-case key latency). Two consequences are accepted rather than solved: the
+  GPS UART loses NMEA bytes while asleep (the FIFO is smaller than 60 ms of
+  115200-baud traffic), which costs a sentence here and there and no fix, since
+  they repeat every second; and a DIO1 edge arriving *during* sleep is consumed by
+  the wake logic, so the radio line is re-checked by level (`pollIrq()`) on wake
+  rather than trusting the edge-triggered ISR.
+- **Watchdog interaction.** Arming the task watchdog made every long blocking call
+  a reset risk, because the framework default timeout is 5 s and several legitimate
+  operations exceed it. The timeout is therefore set explicitly to 20 s, the NTP
+  sync feeds from inside its wait loops, and the unbounded SD format brackets
+  itself with `blackbox::pause()/resume()`.
+- **Blackbox** (`services/blackbox` + `proto/crashlog`) — a breadcrumb in
+  `RTC_DATA_ATTR` memory (uptime, foreground app, free heap) survives panic,
+  watchdog and software resets. At boot the reset reason decides whether the last
+  run ended badly; if so the breadcrumb becomes a `CrashLog` entry in NVS. The
+  Arduino loop task is registered with the task watchdog, so a wedged loop resets
+  and is recorded rather than hanging. Three abnormal boots in the last four enter
+  **safe mode**, which leaves the network-facing extras (the MQTT uplink) off.
+  External resets deliberately do not count — flashing the device would otherwise
+  trip it.
+- **Launcher at scale** (`shell/launcher` + `proto/applist`) — forty apps outgrew a
+  plain grid, so it gained type-to-filter, favourites (persisted by callsign, not
+  index) and a recents view. The main grid is deliberately *not* reordered by
+  recency: muscle memory is the value of a fixed grid, and favourites move only
+  because the operator asked.
+- **Background cadence** (`proto/bgsched` + `App::backgroundPeriodMs`) — apps
+  declare how often they want a tick; period 0 (the default) means never. Forty
+  virtual calls per loop was free at ten apps and stopped being free once light
+  sleep made every wake cost something. Ten apps declare a period; thirty are
+  skipped by a comparison.
+- **Core-0 worker** (`services/worker`) — a single-slot job queue on the second
+  CPU, which was entirely unused. Screenshots (65 KB of pixel conversion plus an
+  SD write) now cost the loop one memcpy. Deliberately narrow: a general threading
+  layer would need every service to be thread-safe; self-contained jobs need only
+  the SPI mutex that already exists.
+- **Neighbour-aware backoff** — peers report their duty in the Pulse TLV, which
+  until now only ever reached the Fleet display. CAD asks "is the channel busy
+  this instant"; `peakNeighbourDuty()` asks "is the cell saturated", and Marshal
+  holds non-urgent traffic when it is.
+- **Key rotation** (`Channel::setPSKEpoch`) — the key becomes a function of
+  (PSK, epoch = UTC / period), so a captured key expires without any exchange.
+  Off by default, since enabling it changes the derived key and the channel id.
+  `open()` also accepts the previous epoch, which is what makes it survivable:
+  without that grace every boundary would drop in-flight frames and lock out any
+  node whose clock lags.
+- **Node provisioning** (`proto/configbundle`) — a CRC-checked, tagged container
+  holding meshcfg, radio profile, PSK, roster, rules and IR codes, written to SD
+  by the SD screen. The node address is deliberately excluded: cloning it would
+  put two identical identities on the air.
+- **Warp** (`test/native/test_warp.cpp`) — a virtual clock over the eight cores
+  that take an explicit `now`, running sixty simulated days in milliseconds. It
+  exists because of the 49.7-day `millis()` rollover, and it found the real bug on
+  first run: `MeshOverlay` compared timestamps by magnitude, so after the wrap a
+  node's last-heard froze for seven weeks. `proto/mstime.h` now holds the
+  wrap-safe comparisons both tables use.
 - **Archive** — text captured on the hot paths into a RAM FIFO (`ctx.archive`),
   drained to `/archive.csv` from `background()` (never on the RX path); a viewer
   reads the file tail.
@@ -199,6 +269,10 @@ encrypt → MAC. **RX** — verify MAC → decrypt → reassemble → decompress
 
 - Host: `bash test/native/run.sh` — frame codec, airtime, duty (+next-TX),
   Marshal queue, dedup, node table + geo, roster, solar, ChaCha20/channel crypto,
+  the **Canon golden wire vectors** (frozen on-air hex per message type — the one
+  check that catches a silent layout change, since every other test is a
+  round-trip and moves with the code), the **per-sub-band band plan** and its duty
+  accounting, the **MQTT 3.1.1 packet builder**,
   **AES-128 and AES-256 (FIPS-197) + CTR**, base64 (RFC 4648, both alphabets), the
   **Meshtastic frame decode** (header + AES-CTR + protobuf →
   Text/Position/NodeInfo/Telemetry) + the text/position/**nodeinfo** encoders

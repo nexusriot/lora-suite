@@ -34,6 +34,8 @@ public:
     g.drawFastHLine(x + 6, y + 12, 6, c);
   }
 
+  uint16_t backgroundPeriodMs() const override { return 5000; }
+
   void background() override {
     // Daily rollover: log the closing day's totals to SD, then reset.
     Clock* c = ctx.clock;
@@ -61,7 +63,7 @@ public:
     g.setTextSize(1);
     AirLedger& L = ctx.lora->ledger();
     uint32_t total = L.total();
-    double duty = ctx.lora->duty().usedFraction(millis());
+    double duty = ctx.lora->dutyUsedFraction(millis());
 
     char s[40];
     g.setTextColor(theme::TEXT, theme::BG);

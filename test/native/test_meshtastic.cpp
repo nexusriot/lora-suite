@@ -173,6 +173,23 @@ void run_meshtastic_tests() {
     CHECK(meshtasticRegionInfo(200).freqStartHz == meshtasticRegionInfo(0).freqStartHz);
   }
 
+  // --- a preset wider than the whole allocation has no legal channel ---
+  // ShortTurbo is 500 kHz; EU_868 is 250 kHz wide. The slot arithmetic alone would
+  // put the carrier on the band's top edge with half the signal outside it, so the
+  // frequency must be centred and the preset reported as not fitting.
+  {
+    MeshtasticCfg cfg;
+    CHECK(meshtasticPresetFits(cfg, MPRESET_LONG_FAST));
+    CHECK(!meshtasticPresetFits(cfg, MPRESET_SHORT_TURBO));
+    uint32_t f = meshtasticFrequencyHz(cfg, MPRESET_SHORT_TURBO);
+    CHECK(f == 869525000);                 // centred, not 869.650 (the top edge)
+    CHECK(f < 869650000);
+
+    MeshtasticCfg us;
+    us.region = 1;                         // US is 26 MHz wide: everything fits
+    for (uint8_t p = 0; p < MESH_PRESET_COUNT; p++) CHECK(meshtasticPresetFits(us, p));
+  }
+
   // --- narrowband presets subdivide EU_868 into more than one slot ---
   {
     MeshtasticCfg cfg;

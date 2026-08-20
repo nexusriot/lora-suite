@@ -47,7 +47,8 @@ data class MeshCfg(
     val region: Int = 0, val preset: Int = 0, val chan: String = "", val psk: String = "AQ==",
     val longName: String = "", val shortName: String = "", val role: Int = 1, val annc: Int = 0,
     val freq: Long = 0, val sf: Int = 0, val bw: Int = 0, val cr: Int = 0, val pwr: Int = 0,
-    val hash: Int = 0, val slot: Int = 0, val slots: Int = 0, val id: String = "",
+    val hash: Int = 0, val slot: Int = 0, val slots: Int = 0, val fits: Boolean = true,
+    val id: String = "",
     val effName: String = "", val effLong: String = "", val effShort: String = ""
 ) {
     val freqMhz get() = freq / 1e6
@@ -328,7 +329,8 @@ class BleManager(private val ctx: Context) {
                     role = o.optInt("role"), annc = o.optInt("annc"),
                     freq = o.optLong("freq"), sf = o.optInt("sf"), bw = o.optInt("bw"),
                     cr = o.optInt("cr"), pwr = o.optInt("pwr"), hash = o.optInt("hash"),
-                    slot = o.optInt("slot"), slots = o.optInt("slots"), id = o.optString("id"),
+                    slot = o.optInt("slot"), slots = o.optInt("slots"),
+                    fits = o.optInt("fits", 1) == 1, id = o.optString("id"),
                     effName = o.optString("effname"), effLong = o.optString("efflong"),
                     effShort = o.optString("effshort")
                 )

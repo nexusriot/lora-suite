@@ -68,7 +68,7 @@ public:
     }
 
     double toa = timeOnAirMs(c, 40);
-    uint32_t budget = ctx.lora ? ctx.lora->duty().budgetMs() : 36000;
+    uint32_t budget = ctx.lora ? ctx.lora->dutyBudgetMs() : 36000;
     int fx = 132, fy = ui::BODY_Y + 4;
     g.setTextColor(theme::MUTED, theme::BG);
     std::snprintf(v, sizeof(v), "region %s", regionName(region_)); g.drawString(v, fx, fy); fy += 12;
@@ -77,6 +77,14 @@ public:
     std::snprintf(v, sizeof(v), "budget %ds", (int)(budget / 1000)); g.drawString(v, fx, fy); fy += 11;
     std::snprintf(v, sizeof(v), "max/hr %d", toa > 0 ? (int)(budget / toa) : 0); g.drawString(v, fx, fy); fy += 11;
     std::snprintf(v, sizeof(v), "FSPL1k %ddB", (int)pathLossDb(c, 1000)); g.drawString(v, fx, fy); fy += 11;
+    // Which regulatory sub-band this frequency lands in, and its ceiling — the
+    // budget above is that band's, not one global figure.
+    int bi = subBandIndexFor(c.freqHz);
+    g.setTextColor(bi < 0 ? theme::WARN : theme::MUTED, theme::BG);
+    if (bi < 0) std::snprintf(v, sizeof(v), "band? 1%%/14dBm");
+    else std::snprintf(v, sizeof(v), "%s %g%%/%d", subBandAt((size_t)bi).name,
+                       subBandAt((size_t)bi).dutyLimit * 100.0, subBandAt((size_t)bi).maxPowerDbm);
+    g.drawString(v, fx, fy); fy += 11;
     g.setTextColor(theme::MUTED, theme::BG);
     std::snprintf(v, sizeof(v), "slot %u  s/l r m", slot_); g.drawString(v, fx, fy);
 

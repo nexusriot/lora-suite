@@ -5,7 +5,7 @@ explanatory companion to the terse app table in [../README.md](../README.md) and
 the architecture in [../DESIGN.md](../DESIGN.md).
 
 The device is an **M5Stack Cardputer-Adv** with the **Cap LoRa868** module
-(SX1262 radio + GPS). 39 keyboard-driven apps share one radio, one 13-byte wire
+(SX1262 radio + GPS). 40 keyboard-driven apps share one radio, one 13-byte wire
 protocol, one duty-cycle budget, and the module's GPS.
 
 **Keys everywhere:** the `;` `.` `,` `/` cluster is ↑ ↓ ← → · **Enter** confirms /
@@ -57,7 +57,7 @@ network everything else talks to. See the dedicated section in
 | **MeshScan** (SCAN) | Passively **receive** the local Meshtastic mesh over the air — decrypts the configured channel and drops decoded **positions, names, device telemetry (battery/voltage) and text messages** into Mesh with live signal strength. **Sweeps all nine modem presets**, since the Long/VeryLong ones are narrowband and a receiver on the wrong bandwidth hears nothing at all. | Starts on the preset MeshCfg names, then auto-cycles every ~15 s (`n` = next now); Enter jumps to the Mesh list, `c` clears counters. **One radio: while open you can't hear your own mesh.** |
 | **MeshTX** (MTX) | **Send** into the configured Meshtastic channel — broadcast a short text, or your GPS position, that real Meshtastic nodes (and meshmap.net) can see. | Type + Enter sends text; **Tab** broadcasts your current GPS position. Retunes to the Meshtastic preset for the send, then restores. On a public channel — be a good neighbour. |
 | **MeshChat** (MCHT) | A real **two-way conversation** on the Meshtastic channel — incoming + outgoing text in one feed, like chatting with actual Meshtastic users. | Type + Enter to send; incoming text scrolls in; **Tab** cycles the preset. One radio: deaf to your own mesh while open. |
-| **Gateway** (GW) | Uplink **your own** mesh to a computer — streams every frame you hear out USB serial as JSON, to feed the `dissect` tool or a self-hosted map of your fleet. | Enter toggles uplink on/off; runs in the background so you can use other apps. |
+| **Gateway** (GW) | Uplink everything you hear — as JSON out the USB serial port, and optionally straight to an **MQTT broker over WiFi**, so the device can feed a map with no computer attached. Carries both your own frames and foreign Meshtastic packets, tagged so a consumer can tell them apart. | **Enter** toggles capture; **`m`** toggles the MQTT uplink (shows wifi/broker/mqtt/READY state, published and dropped counts); `c` clears. Runs in the background. Broker settings come from the phone app. |
 
 ## RF & diagnostics
 
@@ -69,6 +69,7 @@ network everything else talks to. See the dedicated section in
 | **Console** (CFG) | Tune the radio and understand the trade-offs — edit frequency/SF/BW/CR/power and see live airtime, duty budget and link budget. | ↑↓ pick a field, ←→ change it; `r` cycles region; **`m`** applies the MeshCfg Meshtastic settings; s/l save/load a profile. |
 | **Ledger** (LOG) | See what's eating your 1% duty budget — per-message-type airtime accounting + a daily SD summary. | Read-only breakdown. |
 | **Probe** (PRB) | Hardware self-test — scans the I2C bus and reports radio / GPS / SD / keyboard / board status on one screen. The fastest way to spot a wiring or detection fault (e.g. a missing keyboard chip). | `r` re-scans. |
+| **Blackbox** (BBX) | Find out why the device rebooted. Records the reset reason plus a breadcrumb — how long that run lasted, which screen was open, how much heap was left — and enters **safe mode** after repeated crashes so a crash-looping node still comes up usefully. | ↑↓ scroll the history; `c` then Enter erases it; `s` leaves safe mode. A clean boot says so. |
 | **WiFi** (WIFI) | Scan nearby WiFi access points (SSID / signal / channel / secured) using the otherwise-unused 2.4 GHz radio — a quick site survey. | `r` re-scans, `↑`/`↓` scroll. |
 | **Bluetooth** (BT) | Enable the BLE companion bridge so the phone app can pair and drive the device (messaging / status / mesh / config). | Enter toggles it; shows advertising/connected state. |
 

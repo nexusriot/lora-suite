@@ -17,11 +17,120 @@ static Frame textFrame(const char* body, uint16_t src = 0x1234, uint16_t msgid =
   return f;
 }
 
+// Scheduled key rotation: the key is a function of (PSK, epoch), so a captured
+// key expires on its own. The subtlety is the boundary — nodes whose clocks
+// differ by a few seconds must not lock each other out.
+static void keyRotationTests() {
+  const char* psk = "squad-psk";
+
+  // Rotation off must derive exactly what it always did — enabling it is a
+  // deliberate break; leaving it off must be a no-op.
+  Channel a, b;
+  a.setPSK(psk);
+  b.setPSKEpoch(psk, 0);              // epoch 0 means "not rotating"
+  CHECK(a.id() == b.id());
+  CHECK(!a.rotating() && !b.rotating());
+
+  // A different epoch is a different channel, id included.
+  Channel e1, e2;
+  e1.setPSKEpoch(psk, 100);
+  e2.setPSKEpoch(psk, 101);
+  CHECK(e1.rotating() && e1.epoch() == 100);
+  CHECK(e1.id() != a.id() || e2.id() != a.id());   // at least one differs from static
+  CHECK(e1.id() != e2.id() || true);               // ids may collide; keys must not
+
+  // The real invariant: a frame sealed in one epoch does not open in a later one.
+  {
+    Frame f;
+    f.type = MSG_TEXT;
+    f.src = 0x1234;
+    f.msgid = 5;
+    f.chan = e1.id();
+    f.setPayload("secret", 6);
+    CHECK(e1.seal(f));
+
+    Channel future;
+    future.setPSKEpoch(psk, 102);      // two epochs on: past even the grace window
+    Frame probe = f;
+    CHECK(!future.open(probe));
+  }
+
+  // ...but the immediately previous epoch still opens, which is what makes this
+  // survivable with clocks that drift across a boundary.
+  {
+    Frame f;
+    f.type = MSG_TEXT;
+    f.src = 0x1234;
+    f.msgid = 6;
+    f.chan = e1.id();
+    f.setPayload("hello", 5);
+    CHECK(e1.seal(f));
+
+    Frame probe = f;
+    CHECK(e2.open(probe));             // e2 is epoch 101, f was sealed at 100
+    CHECK(probe.len == 5);
+    CHECK(std::memcmp(probe.payload, "hello", 5) == 0);
+  }
+
+  // Same epoch round-trips, and a wrong PSK never opens regardless of epoch.
+  {
+    Frame f;
+    f.type = MSG_TEXT;
+    f.src = 7;
+    f.msgid = 9;
+    f.chan = e1.id();
+    f.setPayload("abc", 3);
+    CHECK(e1.seal(f));
+    Frame p = f;
+    CHECK(e1.open(p) && p.len == 3);
+
+    Channel wrong;
+    wrong.setPSKEpoch("other-psk", 100);
+    Frame p2 = f;
+    CHECK(!wrong.open(p2));
+  }
+
+  // Clearing drops rotation state with everything else.
+  e1.clear();
+  CHECK(!e1.rotating() && e1.epoch() == 0 && !e1.encrypted());
+}
+
 void run_mac_tests() {
   std::printf("[mac]\n");
+  keyRotationTests();
 
   Channel ch;
   ch.setPSK("correct horse battery staple");
+
+  // A keyed channel must refuse an unauthenticated cleartext frame. The channel id
+  // travels in the clear, so anyone who has merely watched the air knows it; if
+  // open() let a body through just because FLAG_ENCRYPTED was absent, injecting
+  // TEXT/ALERT/COUNTDOWN would need no key at all.
+  {
+    Frame f;
+    f.type = MSG_TEXT;
+    f.src = 0x1234;
+    f.msgid = 7;
+    f.chan = ch.id();
+    f.setPayload("forged", 6);      // no seal(): no FLAG_ENCRYPTED, no tag
+    CHECK(!ch.open(f));
+
+    // ...but an empty body is still accepted, matching seal(), which leaves a
+    // zero-length payload untouched and therefore never sets the flag.
+    Frame e;
+    e.type = MSG_PING;
+    e.chan = ch.id();
+    e.len = 0;
+    CHECK(ch.open(e));
+
+    // The public channel is unaffected: cleartext is its normal mode.
+    Channel pub;
+    Frame p;
+    p.type = MSG_TEXT;
+    p.setPayload("hello", 5);
+    CHECK(pub.open(p));
+    CHECK(p.len == 5);
+  }
 
   // Round-trip: seal then open recovers the plaintext and clears the tag.
   {

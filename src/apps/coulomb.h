@@ -28,6 +28,8 @@ public:
     g.fillRect(x + 4, y + 8, 6, 5, c);
   }
 
+  uint16_t backgroundPeriodMs() const override { return 5000; }
+
   void background() override {
     uint32_t now = millis();
     if (last_ && now - last_ < PERIOD_MS) return;

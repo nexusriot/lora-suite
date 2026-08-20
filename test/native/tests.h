@@ -1,8 +1,14 @@
 #pragma once
 
 void run_frame_tests();
+void run_canon_tests();
 void run_airtime_tests();
 void run_duty_tests();
+void run_scale_tests();
+void run_warp_tests();
+void run_power_tests();
+void run_bandplan_tests();
+void run_mqtt_tests();
 void run_dedup_tests();
 void run_nodetable_tests();
 void run_meshoverlay_tests();

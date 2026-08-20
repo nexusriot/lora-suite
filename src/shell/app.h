@@ -44,7 +44,13 @@ public:
   virtual void onTextMessage(uint16_t /*src*/, const char* /*text*/, uint16_t /*len*/,
                              const RxMeta&) {}
   virtual void update() {}                                // only while foreground
-  virtual void background() {}                            // every loop, foreground or not
+  virtual void background() {}                            // periodic, foreground or not
+
+  // How often background() wants to run, in ms. 0 (the default) means never —
+  // an app that does no background work costs one comparison per loop instead
+  // of a virtual call. Overriding background() without this is a no-op, which
+  // is deliberate: the period is part of declaring the work.
+  virtual uint16_t backgroundPeriodMs() const { return 0; }
   virtual bool consumesText() const { return false; }     // true while capturing typed text
   // Draw a ~20x20 launcher glyph in `color` at (x,y). Default: no glyph (the
   // launcher still labels the tile with the callsign). Apps override to add one.

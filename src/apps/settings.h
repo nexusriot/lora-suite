@@ -3,6 +3,7 @@
 #include <cstdio>
 #include "../shell/app.h"
 #include "../shell/context.h"
+#include "../services/power.h"
 #include "../services/storage.h"
 #include "../services/audio.h"
 #include "../ui/theme.h"
@@ -27,7 +28,12 @@ public:
   }
 
   void onEnter() override { if (ctx.store) ctx.store->loadSettings(bright_, vol_); }
-  void onExit() override { if (ctx.store) ctx.store->saveSettings(bright_, vol_); }
+  // Persist, then let the power service re-read it: brightness is now stored as
+  // the operator's preference and scaled per power state, not written directly.
+  void onExit() override {
+    if (ctx.store) ctx.store->saveSettings(bright_, vol_);
+    power::refreshUserBrightness();
+  }
 
   void onKey(const KeyEvent& k) override {
     if (k.up) field_ = (field_ + NF - 1) % NF;

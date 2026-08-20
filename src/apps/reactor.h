@@ -5,15 +5,22 @@
 #include "../shell/app.h"
 #include "../shell/context.h"
 #include "../shell/net.h"
+#include "../services/power.h"
+#include "../services/lora_service.h"
 #include "../ui/theme.h"
 #include "../ui/widgets.h"
 
 namespace ls {
 
-// Battery-aware power state machine. Auto-degrades CPU clock + LCD brightness as
-// the cell falls (with hysteresis so it doesn't oscillate); on entering Survival
-// it broadcasts a low-power ALERT so the squad knows a node is about to go quiet.
-// (Renamed from "Governor" to avoid colliding with the duty DutyGovernor.)
+// Battery-aware power state machine. Picks a state from the cell level (with
+// hysteresis so it does not oscillate) and hands it to the power service, which
+// applies the plan: CPU clock, backlight, screen blanking, radio receive
+// duty-cycling and — when the operator opts in — CPU light sleep. On entering
+// Survival it broadcasts a low-power ALERT so the squad knows a node is about to
+// go quiet.
+//
+// The policy itself lives in proto/powerpolicy.h and is unit-tested; this screen
+// is the control surface.
 class Reactor : public App {
 public:
   const char* name() const override { return "Reactor"; }
@@ -27,13 +34,16 @@ public:
     g.fillTriangle(x + 8, y + 15, x + 12, y + 9, x + 9, y + 9, c);
   }
 
-  void onEnter() override { apply(ctx.power); }
+  void onEnter() override { power::setState(ctx.power); }
 
   void onKey(const KeyEvent& k) override {
     if (k.ch == 'a') manual_ = false;
+    else if (k.ch == 's') power::setSleepEnabled(!power::sleepEnabled());
     else if (k.up) { manual_ = true; if (ctx.power > PWR_PERF) enter((PowerState)(ctx.power - 1)); }
     else if (k.down) { manual_ = true; if (ctx.power < PWR_SURVIVAL) enter((PowerState)(ctx.power + 1)); }
   }
+
+  uint16_t backgroundPeriodMs() const override { return 3000; }
 
   void background() override {
     uint32_t now = millis();
@@ -42,34 +52,53 @@ public:
     if (manual_) return;
     int b = M5.Power.getBatteryLevel();
     if (b < 0) return;                       // unknown battery: hold state
-    PowerState target = classify(b);
-    if (target > ctx.power) enter(target);   // degrade immediately
-    else if (target < ctx.power && b >= upThresh(target) + 5) enter(target); // recover w/ margin
+    uint8_t target = classifyBattery(b);
+    if (shouldChangeState(ctx.power, target, b)) enter((PowerState)target);
   }
 
   void draw(M5Canvas& g) override {
     g.fillScreen(theme::BG);
     ui::header(g, *this);
     g.setTextSize(1);
-    int y = ui::BODY_Y + 6;
-    char s[40];
+    int y = ui::BODY_Y + 4;
+    char s[44];
 
+    PowerPlan p = powerPlanFor(ctx.power);
     uint16_t c = ctx.power == PWR_SURVIVAL ? theme::CRIT
                : ctx.power == PWR_ENDURANCE ? theme::WARN : theme::GOOD;
     g.setTextColor(c, theme::BG);
-    std::snprintf(s, sizeof(s), "state: %s", stateName(ctx.power));
-    g.drawString(s, 6, y); y += 16;
+    std::snprintf(s, sizeof(s), "state: %s", powerStateName(ctx.power));
+    g.drawString(s, 6, y); y += 14;
 
     g.setTextColor(theme::TEXT, theme::BG);
     std::snprintf(s, sizeof(s), "battery %d%%   mode %s",
                   M5.Power.getBatteryLevel(), manual_ ? "MANUAL" : "auto");
-    g.drawString(s, 6, y); y += 14;
-    std::snprintf(s, sizeof(s), "cpu %dMHz  bright %d", cpuFor(ctx.power), brightFor(ctx.power));
-    g.drawString(s, 6, y); y += 14;
+    g.drawString(s, 6, y); y += 12;
+
+    std::snprintf(s, sizeof(s), "cpu %uMHz  bright %u%%", p.cpuMhz, p.brightnessPct);
+    g.drawString(s, 6, y); y += 12;
+
+    // What the plan is actually doing, rather than only what it is called.
+    g.setTextColor(theme::MUTED, theme::BG);
+    if (p.screenOffSec) std::snprintf(s, sizeof(s), "screen off %us idle", p.screenOffSec);
+    else std::snprintf(s, sizeof(s), "screen always on");
+    g.drawString(s, 6, y); y += 11;
+
+    std::snprintf(s, sizeof(s), "radio %s", p.radioDutyCycle ? "duty-cycled RX" : "always listening");
+    g.drawString(s, 6, y); y += 11;
+
+    if (power::sleepEnabled()) {
+      g.setTextColor(p.allowLightSleep ? theme::GOOD : theme::MUTED, theme::BG);
+      std::snprintf(s, sizeof(s), "sleep ON  %lux  %lus total",
+                    (unsigned long)power::sleeps(), (unsigned long)(power::sleptMs() / 1000));
+    } else {
+      g.setTextColor(theme::MUTED, theme::BG);
+      std::snprintf(s, sizeof(s), "sleep off (s to enable)");
+    }
+    g.drawString(s, 6, y); y += 13;
 
     g.setTextColor(theme::MUTED, theme::BG);
-    g.drawString("Perf>=60  Bal>=25  End>=10  Surv<10", 6, y); y += 12;
-    g.drawString("up/down override   a: auto", 6, y);
+    g.drawString("up/down override  a:auto  s:sleep", 6, y);
     ui::footer(g);
   }
 
@@ -77,38 +106,10 @@ private:
   bool manual_ = false;
   uint32_t lastEval_ = 0;
 
-  static const char* stateName(PowerState p) {
-    switch (p) { case PWR_PERF: return "Performance"; case PWR_BALANCED: return "Balanced";
-                 case PWR_ENDURANCE: return "Endurance"; default: return "SURVIVAL"; }
-  }
-  static PowerState classify(int b) {
-    if (b < 10) return PWR_SURVIVAL;
-    if (b < 25) return PWR_ENDURANCE;
-    if (b < 60) return PWR_BALANCED;
-    return PWR_PERF;
-  }
-  static int upThresh(PowerState p) {
-    switch (p) { case PWR_PERF: return 60; case PWR_BALANCED: return 25;
-                 case PWR_ENDURANCE: return 10; default: return 0; }
-  }
-  static int cpuFor(PowerState p) {
-    switch (p) { case PWR_PERF: return 240; case PWR_BALANCED: return 160;
-                 default: return 80; }
-  }
-  static int brightFor(PowerState p) {
-    switch (p) { case PWR_PERF: return 180; case PWR_BALANCED: return 120;
-                 case PWR_ENDURANCE: return 70; default: return 30; }
-  }
-
-  void apply(PowerState p) {
-    setCpuFrequencyMhz(cpuFor(p));
-    M5.Display.setBrightness(brightFor(p));
-  }
-
   void enter(PowerState p) {
     bool toSurvival = (p == PWR_SURVIVAL && ctx.power != PWR_SURVIVAL);
     ctx.power = p;
-    apply(p);
+    power::setState(p);
     if (toSurvival) {
       Frame f = makeAlert(ALERT_LOWPWR, "LOWPWR");
       netSend(f, true);

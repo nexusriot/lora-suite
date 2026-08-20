@@ -12,6 +12,21 @@ public:
   void setPSK(const char* psk);   // derive key + channel id byte
   void clear();                   // public/plaintext channel 0
 
+  // Scheduled key rotation.
+  //
+  // The key becomes a function of (PSK, epoch), where epoch is UTC divided by a
+  // rotation period, so a captured key stops working on its own and every node
+  // rolls over together without exchanging anything. Rotation is OFF by default
+  // (period 0) — turning it on changes the derived key and the channel id, so it
+  // is not wire-compatible with a node that has it off.
+  //
+  // open() also accepts the previous epoch's key, which is what makes this
+  // survivable in practice: clocks skew, a node that adopts time late would
+  // otherwise be locked out at every boundary.
+  void setPSKEpoch(const char* psk, uint32_t epoch);
+  uint32_t epoch() const { return epoch_; }
+  bool rotating() const { return rotating_; }
+
   uint8_t id() const { return id_; }
   bool encrypted() const { return encrypted_; }
 
@@ -36,10 +51,29 @@ public:
   void tag(const Frame& f, const uint8_t* body, uint8_t bodyLen, uint8_t out[MAC_LEN]) const;
 
 private:
+  // Derived material for one epoch. Two are kept so a frame minted just before a
+  // rollover still opens.
+  struct Keys {
+    uint8_t key[32] = {0};
+    uint8_t macKey[32] = {0};
+    uint8_t id = 0;
+    bool    valid = false;
+  };
+
+  void derive(const char* psk, uint32_t epoch, Keys& out) const;
+  bool openWith(Frame& f, const Keys& k) const;
+  void tagWith(const Frame& f, const uint8_t* body, uint8_t bodyLen,
+               const Keys& k, uint8_t out[MAC_LEN]) const;
+  void applyWith(Frame& f, const Keys& k) const;
+
+  Keys cur_;
+  Keys prev_;
   uint8_t key_[32] = {0};
   uint8_t macKey_[32] = {0};
   uint8_t id_ = 0;
   bool encrypted_ = false;
+  bool rotating_ = false;
+  uint32_t epoch_ = 0;
 };
 
 } // namespace ls

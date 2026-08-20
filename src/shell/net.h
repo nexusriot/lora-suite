@@ -35,6 +35,12 @@ void runRuleAction(const RuleAction& a);
 // true on success. WiFi is turned off again afterward.
 bool ntpSyncViaWifi();
 
+// Re-derive the channel key when the rotation epoch advances. No-op when
+// rotation is off, when the channel has no key, or when UTC is unknown — a node
+// without time must not guess an epoch and lock itself out of its own channel.
+// Returns true when the key actually changed.
+bool applyKeyRotation();
+
 // Broadcast INTO the Meshtastic public channel (Direction B): momentarily retune to
 // the Meshtastic preset, transmit an encrypted Text/Position, then restore our radio
 // config. Shared by the MeshTX app and the BLE bridge. Returns false on encode/TX

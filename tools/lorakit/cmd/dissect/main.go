@@ -19,6 +19,10 @@ import (
 )
 
 type gwLine struct {
+	// "p" tags the protocol the packet was heard on: "ls" is our wire format,
+	// "mt" is a foreign (Meshtastic) packet the Gateway saw while a Meshtastic app
+	// had the radio. Older Gateway builds omit it, so an empty value means "ls".
+	P    string  `json:"p"`
 	T    uint32  `json:"t"`
 	Rssi int     `json:"rssi"`
 	Snr  float64 `json:"snr"`
@@ -52,6 +56,12 @@ func main() {
 			var g gwLine
 			if err := json.Unmarshal([]byte(line), &g); err != nil {
 				fmt.Printf("! bad json: %v\n", err)
+				continue
+			}
+			if g.P != "" && g.P != "ls" {
+				// Not our format — report it rather than failing to decode it.
+				fmt.Printf("~ %s packet, %d bytes  rssi=%d snr=%.1f\n",
+					g.P, len(g.Hex)/2, g.Rssi, g.Snr)
 				continue
 			}
 			hexStr = g.Hex

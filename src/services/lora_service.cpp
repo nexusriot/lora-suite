@@ -14,14 +14,24 @@ static volatile bool s_rxFlag = false;
 
 static void IRAM_ATTR onDio1() { s_rxFlag = true; }
 
+// Clamp requested power to the regulatory ceiling for the sub-band being tuned,
+// and to what the SX1262 can actually produce. cfg_ keeps the clamped value so
+// config() reports what is really on the air rather than what was asked for.
+static int8_t clampPower(const RadioCfg& c) {
+  int8_t lim = maxPowerDbmFor(c.freqHz);
+  int8_t p = c.power < lim ? c.power : lim;
+  return p < 22 ? p : (int8_t)22;
+}
+
 bool LoRaService::begin(const RadioCfg& cfg) {
   SpiBus::begin();
   s_spi.begin(pins::LORA_SCK, pins::LORA_MISO, pins::LORA_MOSI, pins::LORA_NSS);
   cfg_ = cfg;
+  cfg_.power = clampPower(cfg);
 
   SpiBus::lock();
   int st = s_radio.begin(cfg.freqHz / 1e6, cfg.bwHz / 1000.0, cfg.sf, cfg.cr,
-                         cfg.syncWord, cfg.power, cfg.preamble);
+                         cfg.syncWord, cfg_.power, cfg.preamble);
   SpiBus::unlock();
   if (st != RADIOLIB_ERR_NONE) { err_ = "radio begin failed"; return false; }
 
@@ -37,12 +47,13 @@ bool LoRaService::begin(const RadioCfg& cfg) {
 bool LoRaService::applyConfig(const RadioCfg& cfg) {
   if (!ready_) return begin(cfg);
   cfg_ = cfg;
+  cfg_.power = clampPower(cfg);
   SpiBus::Guard g;
   s_radio.setFrequency(cfg.freqHz / 1e6);
   s_radio.setBandwidth(cfg.bwHz / 1000.0);
   s_radio.setSpreadingFactor(cfg.sf);
   s_radio.setCodingRate(cfg.cr);
-  s_radio.setOutputPower(cfg.power);
+  s_radio.setOutputPower(cfg_.power);
   s_radio.setPreambleLength(cfg.preamble);
   s_radio.setSyncWord(cfg.syncWord);
   return true;
@@ -64,10 +75,18 @@ void LoRaService::pump() {
   uint32_t toa = (uint32_t)timeOnAirMs(cfg_, f.len);
 
   // duty gate (urgent traffic — alerts/distress — bypasses it)
-  if (!urgent && !duty_.canSend(now, toa)) {
-    uint32_t wait = duty_.timeToNextTxMs(now, toa);
+  if (!urgent && !duty_.canSend(cfg_.freqHz, now, toa)) {
+    uint32_t wait = duty_.timeToNextTxMs(cfg_.freqHz, now, toa);
     if (wait == DutyGovernor::NEVER || wait > 2000) wait = 2000;
     backoffUntil_ = now + wait;
+    return;
+  }
+  // Neighbour-aware hold: if peers are reporting a saturated cell, give the
+  // congestion time to clear rather than adding to it. Urgent traffic ignores
+  // this, as it ignores the duty gate.
+  if (!urgent && cellBusyPct_) {
+    backoffUntil_ = now + 500 + (now % 500);
+    cellBusyPct_ = 0;                  // re-evaluated by the caller each tick
     return;
   }
   // listen-before-talk: defer if the channel is busy
@@ -88,7 +107,7 @@ void LoRaService::pump() {
   startReceive();
 
   if (st == RADIOLIB_ERR_NONE) {
-    duty_.record(millis(), toa);       // only charge duty for a real transmission
+    duty_.record(cfg_.freqHz, millis(), toa);   // charged to the sub-band it aired in
     ledger_.record(f.airTag, toa);     // attribute the airtime (by type / relay)
     queue_.removeBest(now);
     txFails_ = 0;
@@ -102,6 +121,14 @@ void LoRaService::pump() {
 
 bool LoRaService::transmitRaw(const uint8_t* buf, size_t n) {
   if (!ready_ || !buf || n == 0) return false;
+
+  // Same duty gate pump() applies. Without this the raw path charged the governor
+  // *after* transmitting but never asked permission, so foreign-protocol traffic
+  // could run straight past the budget every other outbound frame respects.
+  uint8_t pl = n > MAX_PAYLOAD ? MAX_PAYLOAD : (uint8_t)n;
+  uint32_t toa = (uint32_t)timeOnAirMs(cfg_, pl);
+  if (!duty_.canSend(cfg_.freqHz, millis(), toa)) return false;
+
   int st;
   {
     SpiBus::Guard g;
@@ -109,17 +136,27 @@ bool LoRaService::transmitRaw(const uint8_t* buf, size_t n) {
   }
   startReceive();
   if (st == RADIOLIB_ERR_NONE) {
-    uint8_t pl = n > MAX_PAYLOAD ? MAX_PAYLOAD : (uint8_t)n;
-    duty_.record(millis(), (uint32_t)timeOnAirMs(cfg_, pl));   // charge airtime honestly
+    duty_.record(cfg_.freqHz, millis(), toa);   // charge airtime honestly
     return true;
   }
   return false;
 }
 
+void LoRaService::setRxDutyCycle(bool on) {
+  if (rxDuty_ == on) return;
+  rxDuty_ = on;
+  startReceive();          // re-arm in the new mode
+}
+
 void LoRaService::startReceive() {
   if (!ready_) return;
   SpiBus::Guard g;
-  s_radio.startReceive();
+  if (rxDuty_) s_radio.startReceiveDutyCycleAuto();
+  else s_radio.startReceive();
+}
+
+void LoRaService::pollIrq() {
+  if (ready_ && digitalRead(pins::LORA_DIO1)) s_rxFlag = true;
 }
 
 void LoRaService::loop() {
@@ -143,6 +180,7 @@ void LoRaService::loop() {
     if (st == RADIOLIB_ERR_NONE && n > 0) {
       RxMeta m{rssi_, (int8_t)snr_, millis()};
       if (rawRx_) rawRx_(buf, n, m);        // raw tap (Meshtastic scanner) sees every packet
+      if (rawMon_) rawMon_(buf, n, m);      // ...and the Gateway monitor, independently
       Frame f;
       if (decode(buf, n, f) && rx_) rx_(f, m);
     }

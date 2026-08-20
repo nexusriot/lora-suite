@@ -113,9 +113,21 @@ uint32_t meshtasticChannelNum(const MeshtasticCfg& c, uint8_t preset) {
   return nameHash(meshtasticChannelName(c, preset)) % meshtasticChannelCount(c, preset);
 }
 
+bool meshtasticPresetFits(const MeshtasticCfg& c, uint8_t preset) {
+  const MeshRegionInfo& r = meshtasticRegionInfo(c.region);
+  return r.freqEndHz > r.freqStartHz &&
+         meshtasticPresetInfo(preset).bwHz <= (r.freqEndHz - r.freqStartHz);
+}
+
 uint32_t meshtasticFrequencyHz(const MeshtasticCfg& c, uint8_t preset) {
   const MeshRegionInfo& r = meshtasticRegionInfo(c.region);
   uint32_t bw = meshtasticPresetInfo(preset).bwHz;
+  // A preset wider than the whole allocation has no legal slot — e.g. ShortTurbo's
+  // 500 kHz against EU_868's 250 kHz. The slot arithmetic would then put the
+  // carrier on the top edge with half the signal outside the band, so centre it
+  // instead and let the UI flag it via meshtasticPresetFits().
+  if (!meshtasticPresetFits(c, preset))
+    return r.freqStartHz + (r.freqEndHz - r.freqStartHz) / 2;
   return r.freqStartHz + bw / 2 + meshtasticChannelNum(c, preset) * bw;
 }
 

@@ -33,6 +33,18 @@ public:
     if (k.ch == 'r') { remount(); arm_ = NONE; note_ = nullptr; }
     else if (k.ch == 'e') { arm_ = ERASE; note_ = nullptr; }
     else if (k.ch == 'f') { arm_ = FORMAT; note_ = nullptr; }
+    else if (k.ch == 'x') {
+      // Write this node's whole config so a second device can be commissioned
+      // from it. The address is deliberately not included.
+      note_ = (ctx.store && ctx.store->exportConfig(CFG_PATH)) ? "exported" : "export failed";
+      arm_ = NONE;
+    }
+    else if (k.ch == 'i') { arm_ = IMPORT; note_ = nullptr; }
+    else if (k.enter && arm_ == IMPORT) {
+      note_ = (ctx.store && ctx.store->importConfig(CFG_PATH)) ? "imported" : "import failed";
+      arm_ = NONE;
+      refresh();
+    }
     else if (k.enter && arm_ == ERASE) { eraseAll(); arm_ = NONE; note_ = "erased"; refresh(); }
     else if (k.enter && arm_ == FORMAT) {
       bool ok = ctx.store && ctx.store->sdFormat();   // blocks a few seconds
@@ -73,9 +85,13 @@ public:
     } else if (arm_ == FORMAT) {
       g.setTextColor(theme::CRIT, theme::BG);
       g.drawString("FORMAT CARD? Enter=yes", 6, y);
+    } else if (arm_ == IMPORT) {
+      g.setTextColor(theme::CRIT, theme::BG);
+      g.drawString("IMPORT config? Enter=yes", 6, y);
     } else {
       g.setTextColor(theme::MUTED, theme::BG);
       g.drawString("r=remount e=erase f=format", 6, y);
+      g.drawString("x=export cfg   i=import cfg", 6, y + 10);
       if (note_) {
         y += 12;
         g.setTextColor(theme::GOOD, theme::BG);
@@ -86,7 +102,8 @@ public:
   }
 
 private:
-  enum Arm { NONE, ERASE, FORMAT };
+  static constexpr const char* CFG_PATH = "/config.lcb";
+  enum Arm { NONE, ERASE, FORMAT, IMPORT };
   bool mounted_ = false;
   Arm arm_ = NONE;
   const char* note_ = nullptr;

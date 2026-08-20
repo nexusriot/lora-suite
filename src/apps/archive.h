@@ -30,6 +30,8 @@ public:
 
   void onEnter() override { load(); }
 
+  uint16_t backgroundPeriodMs() const override { return 1000; }
+
   void background() override {   // drain the capture FIFO to SD, off the RX path
     if (!ctx.store) return;
     uint32_t now = millis();

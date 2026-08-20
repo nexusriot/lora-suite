@@ -6,6 +6,10 @@
 #include "../proto/meshoverlay.h"
 #include "../proto/meshtastic.h"
 #include "../proto/ircodes.h"
+#include "../proto/crashlog.h"
+#include "../proto/applist.h"
+#include "../proto/configbundle.h"
+#include "uplink.h"
 
 namespace ls {
 
@@ -47,9 +51,30 @@ public:
   void loadSettings(uint8_t& brightness, uint8_t& volume);
   void saveSettings(uint8_t brightness, uint8_t volume);
 
-  // WiFi credentials for the NTP time fallback.
+  // MQTT uplink broker settings (Gateway). Returns false when nothing is stored.
+  bool loadUplink(uplink::Config& cfg);
+  void saveUplink(const uplink::Config& cfg);
+
+  // WiFi credentials, shared by the NTP time fallback and the MQTT uplink.
   void loadWifi(char* ssid, uint8_t ssidCap, char* pass, uint8_t passCap);
   void saveWifi(const char* ssid, const char* pass);
+
+  // Blackbox crash history (NVS blob). Returns false when nothing is stored or the
+  // blob is malformed, so the caller keeps an empty log rather than a partial one.
+  bool loadCrashLog(CrashLog& log);
+  void saveCrashLog(const CrashLog& log);
+
+  // Channel-key rotation period in minutes (0 = off).
+  uint16_t loadKeyRotation();
+  void saveKeyRotation(uint16_t minutes);
+
+  // Launcher favourites, keyed by callsign so reordering apps cannot re-point them.
+  bool loadFavorites(AppIndex& ix);
+  void saveFavorites(const AppIndex& ix);
+
+  // Whole-node configuration export/import, for commissioning a second device.
+  bool exportConfig(const char* path);
+  bool importConfig(const char* path);
 
   // User-editable IR remote codes (NVS blob).
   bool loadIrCodes(IrCodeSet& s);

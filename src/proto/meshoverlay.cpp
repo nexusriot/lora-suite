@@ -1,6 +1,7 @@
 #include "meshoverlay.h"
 #include <cstring>
 #include <cstdlib>
+#include "mstime.h"
 
 namespace ls {
 
@@ -41,7 +42,7 @@ MeshNode& MeshOverlay::slotFor(uint32_t id, uint8_t source, uint32_t now) {
   }
   size_t oldest = 0;
   for (size_t i = 1; i < count_; i++)
-    if (items_[i].lastHeard < items_[oldest].lastHeard) oldest = i;
+    if (msOlder(items_[i].lastHeard, items_[oldest].lastHeard, now)) oldest = i;
   items_[oldest] = MeshNode{};
   items_[oldest].id = id;
   items_[oldest].source = source;
@@ -55,7 +56,7 @@ void MeshOverlay::setPos(uint32_t id, double lat, double lon, uint32_t now, uint
   m.lon = lon;
   m.hasPos = !(lat == 0.0 && lon == 0.0);
   m.source = source;
-  if (now > m.lastHeard) m.lastHeard = now;
+  if (msAfter(now, m.lastHeard)) m.lastHeard = now;
 }
 
 void MeshOverlay::setUser(uint32_t id, const char* longName, const char* shortName,
@@ -71,14 +72,14 @@ void MeshOverlay::setUser(uint32_t id, const char* longName, const char* shortNa
   }
   m.role = role;
   m.source = source;
-  if (now > m.lastHeard) m.lastHeard = now;
+  if (msAfter(now, m.lastHeard)) m.lastHeard = now;
 }
 
 void MeshOverlay::setBattery(uint32_t id, uint8_t battPct, uint32_t now, uint8_t source) {
   MeshNode& m = slotFor(id, source, now);
   m.battPct = battPct;
   m.source = source;
-  if (now > m.lastHeard) m.lastHeard = now;
+  if (msAfter(now, m.lastHeard)) m.lastHeard = now;
 }
 
 void MeshOverlay::setMetrics(uint32_t id, uint8_t battPct, uint16_t voltCv, uint32_t now, uint8_t source) {
@@ -86,14 +87,14 @@ void MeshOverlay::setMetrics(uint32_t id, uint8_t battPct, uint16_t voltCv, uint
   if (battPct) m.battPct = battPct;
   if (voltCv) m.voltCv = voltCv;
   m.source = source;
-  if (now > m.lastHeard) m.lastHeard = now;
+  if (msAfter(now, m.lastHeard)) m.lastHeard = now;
 }
 
 void MeshOverlay::setRssi(uint32_t id, int16_t rssi, uint32_t now, uint8_t source) {
   MeshNode& m = slotFor(id, source, now);
   m.rssi = rssi;
   m.source = source;
-  if (now > m.lastHeard) m.lastHeard = now;
+  if (msAfter(now, m.lastHeard)) m.lastHeard = now;
 }
 
 void MeshOverlay::clearSource(uint8_t source) {

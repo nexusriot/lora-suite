@@ -379,6 +379,12 @@ private fun MeshNetworkTab(ble: BleManager) {
         Text("channel \"${cfg.effName}\"   slot ${cfg.slot}/${cfg.slots}   hash %02X".format(cfg.hash),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!cfg.fits) {
+            Text("This preset is wider than the whole ${cfg.let { opts.regions.getOrNull(it.region) ?: "" }} " +
+                "allocation — there is no legal channel for it here.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error)
+        }
 
         Spacer(Modifier.height(14.dp))
         ChoiceRow("Region", opts.regions, cfg.region, on) { ble.setMeshCfg(region = it) }

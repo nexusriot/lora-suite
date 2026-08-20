@@ -37,6 +37,8 @@ public:
     else if (k.ch == ' ') { ctx.cdTarget = 0; ctx.cdFired = false; M5.Speaker.stop(); }
   }
 
+  uint16_t backgroundPeriodMs() const override { return 500; }
+
   void background() override {
     Clock* cl = ctx.clock;
     if (ctx.cdTarget == 0 || !cl || !cl->hasUtc()) return;

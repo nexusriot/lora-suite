@@ -30,6 +30,8 @@ public:
 
   void onExit() override { if (ctx.store) ctx.store->saveRules(ctx.rules); }
 
+  uint16_t backgroundPeriodMs() const override { return 1000; }
+
   void background() override {
     uint32_t now = millis();
     if (now - lastTick_ < 1000) return;

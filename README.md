@@ -1,8 +1,8 @@
 # LoRa Suite — Cardputer-Adv × Cap LoRa868
 
 A multi-function LoRa toolkit for the **M5Stack Cardputer-Adv** with the
-**Cap LoRa868** module (SX1262 radio + ATGM336H GPS). **39** keyboard-driven
-apps share one 13-byte wire protocol, one duty-cycle governor, and the module's GPS.
+**Cap LoRa868** module (SX1262 radio + ATGM336H GPS). **40** keyboard-driven
+apps share one 13-byte wire protocol, per-sub-band duty-cycle accounting, and the module's GPS.
 
 **Location:** `/home/vlad/workspace/my/lora-suite`
 
@@ -47,7 +47,7 @@ can never interleave with a radio transaction. See `src/hal/`.
 | HIST | Archive | Persistent message history on SD (survives reboot); tail viewer with scroll + `f` substring filter |
 | UNDO | Recall | Cancel a still-queued outbound frame before it airs (within the duty hold-window) |
 | CB | Contacts | Durable name↔address roster — aliases, block, favourite, import heard nodes (NVS-persisted) |
-| FLT | Fleet | Squad-vitals dashboard (battery/presence/RSSI/age, worst-first) + set your own Presence; Enter → message a node |
+| FLT | Fleet | Squad-vitals dashboard (battery/presence/RSSI/age, worst-first) with a per-link fading trend arrow + set your own Presence; Enter → message a node |
 | RLY | Relay | Mesh control panel + node table (forwarding runs in the background for every screen) |
 | GPS | GPS | Own GPS status — fix, lat/lon, altitude, speed/course, satellites, HDOP, UTC |
 | BCN | Beacon | Periodic GPS position, interval auto-throttled to the duty budget |
@@ -63,27 +63,29 @@ can never interleave with a radio transaction. See `src/hal/`.
 | MCFG | MeshCfg | Which Meshtastic network to join — region, modem preset, channel name + PSK, and the name/role you announce; `a` announces NodeInfo, `s` saves to NVS |
 | MON | Monitor | Promiscuous frame monitor (type / addr / RSSI / SNR) |
 | RNG | Ranger | Ping/echo link test — RSSI, SNR, RTT, loss, distance |
-| TIME | Chronos | Mesh time-sync (GPS→TIMESYNC) for the RTC-less fleet + daylight-length almanac; `n` = NTP-over-WiFi time fallback |
+| TIME | Chronos | Mesh time-sync (GPS→TIMESYNC) for the RTC-less fleet + daylight-length almanac; `n` = NTP-over-WiFi fallback, `k` = scheduled channel-key rotation |
 | CDWN | Countdown | Mesh-wide synchronized timer anchored to absolute UTC — every node fires together at T-0 |
-| CFG | Console | Radio profiles + live airtime / duty / link-budget calculator; `m` applies the Meshtastic preset |
-| GW | Gateway | Uplink heard frames over USB serial as JSON (feeds `tools/lorakit` dissect / a map of your fleet) |
+| CFG | Console | Radio profiles + live airtime / duty / link-budget calculator, showing the regulatory sub-band in force; `m` applies the Meshtastic preset |
+| GW | Gateway | Uplink heard packets as JSON — USB serial always, plus MQTT over WiFi (`m`); tags our frames `ls` and foreign Meshtastic packets `mt` |
 | PRB | Probe | Hardware self-test — I2C scan + radio/GPS/SD/keyboard/board status on one screen |
 | WIFI | WiFi | Scan 2.4 GHz WiFi APs (SSID / RSSI / channel / secured) — uses the otherwise-unused WiFi radio |
 | BT | Bluetooth | Enable the BLE companion bridge for the [Cardputer Companion](android/) Android app — messages, fleet/nodes, full Meshtastic control (nodes/chat/network config), ops actions (beacon/alert/distress/countdown/gateway) and config |
 | LOG | Ledger | Per-type airtime audit against the 1% duty budget + a daily SD summary |
 | RULE | Reflex | On-device IFTTT: event→action rules (RX-type / alert / low-battery / periodic) |
-| PWR | Reactor | Battery-aware power state machine (CPU/LCD degrade with hysteresis) + Survival low-power beacon |
+| PWR | Reactor | Battery-aware power management — CPU clock, backlight, **screen blanking**, **radio RX duty-cycling** and opt-in **CPU light sleep**, with hysteresis + a Survival low-power beacon |
+| BBX | Blackbox | Crash recorder — task watchdog, RTC breadcrumb (uptime / app / heap), reset-reason history and automatic safe mode after repeated crashes |
 | ALRT | Klaxon | LoRa pager — canned alerts, speaker + screen flash on receipt |
 | TLM | Telemetry | Streams BMI270 motion + battery; paired unit shows values |
 | DROP | Dropbox | Chunked note/file transfer (stretch app) |
 | SET | Settings | Screen brightness + speaker volume, persisted to NVS (applied live) |
-| SD | SD | microSD status (type / used / free), remount, erase-all wipe, and a real FAT/FAT32 reformat (FatFs `f_mkfs`) |
+| SD | SD | microSD status (type / used / free), remount, erase-all wipe, a real FAT/FAT32 reformat (FatFs `f_mkfs`), plus `x`/`i` to export/import the whole node config for commissioning a second device |
 | IR | IR | Programmable NEC remote over the IR LED — codes stored in NVS, editable from the phone app |
 | REC | Memos | Voice memos — records 8 kHz WAV from the ES8311 mic to SD, plays back through the speaker |
 | BATT | Coulomb | Battery history + discharge forecast (time-to-empty) with a graph; logs to `/batt.csv` |
 
 **Cross-cutting (not apps):**
-- **Status bar** — every screen's footer shows duty %, a *seconds-to-next-permitted-TX* countdown, TX-queue depth, unread badge, channel, battery and GPS fix.
+- **Status bar** — every screen's footer shows duty %, a *seconds-to-next-permitted-TX* countdown, TX-queue depth, unread badge, channel, battery and GPS fix. The duty figure is for the sub-band currently tuned.
+- **Band plan** — airtime is metered **per regulatory sub-band** (`src/proto/bandplan.*`), not against one global budget, because the limits are not uniform: 868.0–868.6 is 1% at 14 dBm while **869.4–869.65 is 10% at 27 dBm** — and the Meshtastic channel sits in the latter. Transmit power is clamped to the band's ceiling (and the SX1262's 22 dBm) at `applyConfig`, so `config()` reports what is actually on the air. A frequency outside every known allocation shares one conservative 1% fallback rather than escaping accounting. **Verify the table against local regulations before transmitting.**
 - **Pulse** — a 7-byte health TLV (battery/uptime/heap/duty/temp/reboot/presence) piggybacks on outbound BEACON/TELEMETRY/PONG frames behind `FLAG_HEALTH`; the node table shows every peer's health almost airtime-free.
 - **Presence** — your availability (AVAILABLE / BUSY / EN-ROUTE / RESTING) rides one byte of the Pulse TLV; peers' states appear in **Fleet**. Reactor's Survival state auto-sets RESTING.
 - **Marshal** — `LoRaService` runs a priority TX queue (QoS classes, age-promotion capped below alerts) with CAD listen-before-talk and the duty governor; alerts/distress send urgent.
@@ -92,6 +94,10 @@ can never interleave with a radio transaction. See `src/hal/`.
 - **Message capture** — received/sent text is deduped (a dedicated `rxDedup`, so relayed copies count once) and queued to `ctx.archive`, which **Archive** drains to SD from its background tick (never on the radio RX path).
 - **Reflex** — an on-device event→action rule engine: frame events (RX-type, alert) evaluate in the RX handler, timer/battery events on `background()`; actions run through the duty-gated send path with per-rule cooldowns + a self-src guard so automation can't loop.
 - **Meshtastic interop** — **MeshCfg** holds the target network (region / preset / channel / PSK / announced identity) and every Meshtastic path reads it. Foreign nodes (imported from meshmap.net, or heard over the air by **MeshScan**) live in a `MeshOverlay` kept out of the peer table; shown in **Mesh** + on **Radar**. **Gateway** uplinks our own frames to a host. See [Meshtastic interoperability](#meshtastic-interoperability).
+
+**Home screen:** type any letters to filter the app grid, `Tab` favourites the
+selected app (favourites sort first and persist), `` ` `` clears the filter — or,
+with no filter, switches between all apps and recently used.
 
 Keys: arrows are the `;` `.` `,` `/` cluster, `` ` `` is ESC/back, `Enter`
 confirms, `\` arms a global distress confirm (ignored while typing). Each app
@@ -207,12 +213,31 @@ firmware on bring-up. Preview the raw band energy first with **Sweep** → `m`.
 
 ### Uplink your fleet — Gateway (Direction C2)
 
-**Gateway** (`GW`) streams every frame heard on *our* channel out USB-CDC as JSON.
-Pipe it into the host dissector (or a meshobserv fork) to map your own fleet:
+**Gateway** (`GW`) streams every packet it hears as one JSON line. `Enter` starts
+capture; `m` additionally publishes to an MQTT broker over WiFi, so the Cardputer
+can feed a map with no computer attached to it.
 
 ```bash
 pio device monitor | (cd tools/lorakit && go run ./cmd/dissect)
 ```
+
+Each line carries a `"p"` tag: `ls` for our own wire format, `mt` for a foreign
+Meshtastic packet. Foreign packets are only seen while **MeshScan** or **MeshChat**
+has the radio on their channel — one radio cannot watch both networks — so a
+long-running Meshtastic uplink means leaving one of those screens open.
+
+```json
+{"p":"ls","t":81234,"rssi":-42,"snr":9,"hex":"4c0301..."}
+{"p":"mt","t":81990,"rssi":-95,"snr":-3,"hex":"ffffffff..."}
+```
+
+**MQTT settings** live in NVS and are set from the phone bridge (`uplink` command:
+`host`, `port`, `topic`, `user`, `pass`, `on`); WiFi credentials are shared with the
+NTP time sync. The client is a hand-rolled MQTT 3.1.1 publisher
+(`src/proto/mqtt.*`, host-tested) driven by a non-blocking state machine with
+backoff — the LoRa receive path never waits on the network, and lines are buffered
+in a small ring that drops rather than stalls. WiFi and BLE share the 2.4 GHz
+radio, so running the MQTT uplink and the phone bridge together degrades both.
 
 `tools/lorakit` is a byte-compatible Go port of the wire codec, cross-checked
 against a C-encoded golden frame.
@@ -229,7 +254,7 @@ src/
   services/  lora · gps · storage · clock · audio · ir                     (device)
   shell/     context · net · screen_manager · launcher                     (device)
   ui/        theme · widgets                                               (device)
-  apps/      39 apps                                                       (device)
+  apps/      40 apps                                                       (device)
   hal/       pins · spi_bus                                                (device)
   main.cpp
 test/native/    host unit tests (g++)

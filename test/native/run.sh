@@ -15,6 +15,12 @@ g++ -std=c++17 -O2 -Wall -Wextra \
   "$root"/src/proto/protobuf_lite.cpp \
   "$root"/src/proto/meshtastic.cpp \
   "$root"/src/proto/base64.cpp \
+  "$root"/src/proto/bandplan.cpp \
+  "$root"/src/proto/mqtt.cpp \
+  "$root"/src/proto/powerpolicy.cpp \
+  "$root"/src/proto/crashlog.cpp \
+  "$root"/src/proto/applist.cpp \
+  "$root"/src/proto/configbundle.cpp \
   "$root"/src/proto/payloads.cpp \
   "$root"/src/proto/squeeze.cpp \
   "$root"/src/proto/defrag.cpp \
